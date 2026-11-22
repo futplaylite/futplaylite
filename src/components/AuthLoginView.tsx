@@ -887,8 +887,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
       return;
     }
 
-    if (regPassword.trim().length < 4) {
-      setLoginError('Crie uma senha com pelo menos 4 caracteres.');
+    if (regPassword.trim().length < 6) {
+      setLoginError('Crie uma senha com no mínimo 6 dígitos.');
       return;
     }
     if (regPassword !== regConfirmPassword) {
@@ -1585,17 +1585,22 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Crie uma Senha
+                  Crie uma Senha (mín. 6 dígitos)
                 </label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
+                    minLength={6}
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="Mínimo 4 caracteres"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-10 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none transition"
+                    placeholder="Mínimo 6 dígitos"
+                    className={`w-full rounded-xl border pl-10 pr-10 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none transition ${
+                      regPassword.length > 0 && regPassword.trim().length < 6
+                        ? 'border-amber-400 bg-amber-50/30 focus:border-amber-500'
+                        : 'border-slate-200 bg-slate-50 focus:border-blue-600'
+                    }`}
                   />
                   <button
                     type="button"
@@ -1609,6 +1614,11 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     )}
                   </button>
                 </div>
+                {regPassword.length > 0 && regPassword.trim().length < 6 && (
+                  <p className="mt-1 text-[10px] font-semibold text-amber-600">
+                    Faltam {6 - regPassword.trim().length} dígito(s) — mínimo de 6 dígitos obrigatório.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1620,6 +1630,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   <input
                     type={showConfirmPassword ? 'text' : 'password'}
                     required
+                    minLength={6}
                     value={regConfirmPassword}
                     onChange={(e) => setRegConfirmPassword(e.target.value)}
                     placeholder="Redigite sua senha"

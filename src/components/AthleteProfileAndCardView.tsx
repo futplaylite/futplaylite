@@ -384,8 +384,8 @@ export const AthleteProfileAndCardView: React.FC<
         return;
       }
 
-      if (newPass.trim().length < 4) {
-        setEditError('A nova senha deve ter no mínimo 4 caracteres.');
+      if (newPass.trim().length < 6) {
+        setEditError('A nova senha deve ter no mínimo 6 dígitos.');
         return;
       }
 
@@ -667,14 +667,15 @@ export const AthleteProfileAndCardView: React.FC<
                 {/* Nova Senha */}
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
-                    Nova Senha (mín. 4 caracteres)
+                    Nova Senha (mín. 6 dígitos)
                   </label>
                   <div className="relative">
                     <input
                       type={showNewPass ? 'text' : 'password'}
+                      minLength={6}
                       value={newPass}
                       onChange={(e) => setNewPass(e.target.value)}
-                      placeholder="Digite a nova senha..."
+                      placeholder="Mínimo 6 dígitos..."
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 pr-8 focus:outline-none focus:border-blue-600"
                     />
                     <button
@@ -685,6 +686,11 @@ export const AthleteProfileAndCardView: React.FC<
                       {showNewPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     </button>
                   </div>
+                  {newPass.length > 0 && newPass.trim().length < 6 && (
+                    <p className="mt-0.5 text-[10px] font-semibold text-amber-600">
+                      Faltam {6 - newPass.trim().length} dígito(s) (mínimo 6).
+                    </p>
+                  )}
                 </div>
 
                 {/* Confirmar Nova Senha */}
@@ -694,6 +700,7 @@ export const AthleteProfileAndCardView: React.FC<
                   </label>
                   <input
                     type="password"
+                    minLength={6}
                     value={confirmPass}
                     onChange={(e) => setConfirmPass(e.target.value)}
                     placeholder="Repita a nova senha..."

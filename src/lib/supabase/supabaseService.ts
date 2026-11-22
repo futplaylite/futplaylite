@@ -548,8 +548,11 @@ export const supabaseService = {
       const userEmail = params.user.email.toLowerCase().trim();
       const cleanDigits = params.user.whatsappNumber?.replace(/\D/g, '');
 
-      // 0. Se forneceu senha, registra a conta no serviço oficial Supabase Auth (GoTrue com bcrypt)
+      // 0. Se forneceu senha, valida mínimo de 6 dígitos e registra no Supabase Auth (GoTrue com bcrypt)
       if (params.password) {
+        if (params.password.trim().length < 6) {
+          return { success: false, error: 'A senha deve ter no mínimo 6 dígitos.' };
+        }
         try {
           const { data: authData } = await supabase.auth.signUp({
             email: userEmail,
@@ -1188,8 +1191,8 @@ export const supabaseService = {
       newPassword = (newPasswordParam || '').trim();
     }
 
-    if (!newPassword || newPassword.length < 4) {
-      return { success: false, error: 'A nova senha deve ter no mínimo 4 caracteres.' };
+    if (!newPassword || newPassword.length < 6) {
+      return { success: false, error: 'A nova senha deve ter no mínimo 6 dígitos.' };
     }
 
     try {
