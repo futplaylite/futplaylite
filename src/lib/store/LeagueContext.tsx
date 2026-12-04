@@ -822,9 +822,217 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
   const isRefreshingRef = useRef<boolean>(false);
   const lastRefreshTimeRef = useRef<number>(0);
 
+  // Recalcula SeasonEntries de forma 100% idempotente a partir das súmulas 'finalizada' únicas.
+  // Evita duplicação caso uma súmula seja finalizada mais de uma vez ou reaberta/excluída.
+  const rebuildSeasonEntriesFromSumulas = (
+    allProfiles: PlayerProfile[],
+    existingEntries: SeasonEntry[],
+    sumulasList: SumulaData[],
+    defaultSeasonId: string
+  ): SeasonEntry[] => {
+    // Deduplica súmulas finalizadas por ID
+    const finalizedMap = new Map<string, SumulaData>();
+    for (const s of sumulasList || []) {
+      if (s && s.id && s.status === 'finalizada') {
+        finalizedMap.set(s.id, s);
+      }
+    }
+    const finalizedSumulas = Array.from(finalizedMap.values());
+    if (finalizedSumulas.length === 0) {
+      return existingEntries;
+    }
+
+    type Agg = {
+      matchesPlayed: number;
+      goals: number;
+      yellowCards: number;
+      blueCards: number;
+      redCards: number;
+      superCapas: number;
+    };
+
+    // Agrega por (teamKey|playerKey) e também por playerKey global (quando súmula não tiver teamName)
+    const statsByTeamAndName = new Map<string, Agg>();
+    const statsGlobalByName = new Map<string, Agg>();
+    const teamsWithFinalizedSumulas = new Set<string>();
+    let hasUnscopedFinalizedSumula = false;
+
+    const addAgg = (map: Map<string, Agg>, key: string) => {
+      let rec = map.get(key);
+      if (!rec) {
+        rec = {
+          matchesPlayed: 0,
+          goals: 0,
+          yellowCards: 0,
+          blueCards: 0,
+          redCards: 0,
+          superCapas: 0,
+        };
+        map.set(key, rec);
+      }
+      return rec;
+    };
+
+    for (const s of finalizedSumulas) {
+      const rawTeam = (s.teamName || '').trim().toLowerCase();
+      const isScopedTeam = Boolean(rawTeam && rawTeam !== 'meu time' && rawTeam !== 'sem time');
+      if (isScopedTeam) {
+        teamsWithFinalizedSumulas.add(rawTeam);
+      } else {
+        hasUnscopedFinalizedSumula = true;
+      }
+
+      const targetMap = isScopedTeam ? statsByTeamAndName : statsGlobalByName;
+      const makeKey = (pKey: string) => (isScopedTeam ? `${rawTeam}|${pKey}` : pKey);
+
+      const participated = new Set<string>();
+      (s.arrivalList || []).forEach((a) => {
+        if (a.confirmed && a.playerName) {
+          participated.add(a.playerName.trim().toLowerCase());
+        }
+      });
+
+      Object.values(s.teamLineups || {}).forEach((lineup) => {
+        (lineup || []).forEach((item) => {
+          const pKey = (item.player || '').trim().toLowerCase();
+          if (!pKey) return;
+          participated.add(pKey);
+          const g = Number(item.goals) || 0;
+          if (g > 0) {
+            addAgg(targetMap, makeKey(pKey)).goals += g;
+          }
+        });
+      });
+
+      participated.forEach((pKey) => {
+        addAgg(targetMap, makeKey(pKey)).matchesPlayed += 1;
+      });
+
+      (s.yellowCards || []).forEach((n) => {
+        const pKey = (n || '').trim().toLowerCase();
+        if (pKey) addAgg(targetMap, makeKey(pKey)).yellowCards += 1;
+      });
+      (s.blueCards || []).forEach((n) => {
+        const pKey = (n || '').trim().toLowerCase();
+        if (pKey) addAgg(targetMap, makeKey(pKey)).blueCards += 1;
+      });
+      (s.redCards || []).forEach((n) => {
+        const pKey = (n || '').trim().toLowerCase();
+        if (pKey) addAgg(targetMap, makeKey(pKey)).redCards += 1;
+      });
+
+      let champTeam = '';
+      let maxW = -1;
+      let maxD = -1;
+      let maxG = -1;
+      (s.teamsGrid || []).forEach((row) => {
+        const w = (row.matches || []).filter((m) => m === 'V').length;
+        const d = (row.matches || []).filter((m) => m === 'E').length;
+        const pts = w * 3 + d;
+        const bestPts = maxW * 3 + maxD;
+        const lineup = s.teamLineups?.[row.teamName] || [];
+        const tg = lineup.reduce((acc, p) => acc + (Number(p.goals) || 0), 0);
+        if ((w > 0 || d > 0) && (pts > bestPts || (pts === bestPts && tg > maxG))) {
+          maxW = w;
+          maxD = d;
+          maxG = tg;
+          champTeam = row.teamName;
+        }
+      });
+
+      if (champTeam) {
+        const champPlayers = new Set(
+          (s.teamLineups?.[champTeam] || [])
+            .map((p) => (p.player || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        champPlayers.forEach((pKey) => {
+          addAgg(targetMap, makeKey(pKey)).superCapas += 1;
+        });
+      }
+    }
+
+    const updatedEntries = [...existingEntries];
+    const nowStr = new Date().toISOString();
+
+    for (const profile of allProfiles) {
+      const pKey = (profile.displayName || '').trim().toLowerCase();
+      if (!pKey) continue;
+      const pTeam = (profile.teamName || '').trim().toLowerCase();
+      const belongsToScopedTeam = Boolean(pTeam && teamsWithFinalizedSumulas.has(pTeam));
+
+      if (!belongsToScopedTeam && !hasUnscopedFinalizedSumula) {
+        continue;
+      }
+
+      const teamAgg = belongsToScopedTeam ? statsByTeamAndName.get(`${pTeam}|${pKey}`) : undefined;
+      const globalAgg = statsGlobalByName.get(pKey);
+
+      const matchesPlayed = (teamAgg?.matchesPlayed || 0) + (globalAgg?.matchesPlayed || 0);
+      const goals = (teamAgg?.goals || 0) + (globalAgg?.goals || 0);
+      const yellowCards = (teamAgg?.yellowCards || 0) + (globalAgg?.yellowCards || 0);
+      const blueCards = (teamAgg?.blueCards || 0) + (globalAgg?.blueCards || 0);
+      const redCards = (teamAgg?.redCards || 0) + (globalAgg?.redCards || 0);
+      const superCapas = (teamAgg?.superCapas || 0) + (globalAgg?.superCapas || 0);
+      const isGk = profile.position === 'goleiro';
+      const goalkeeperCapas = isGk ? superCapas : 0;
+      const capaEfficiencyPct =
+        matchesPlayed > 0 ? Math.round((superCapas / matchesPlayed) * 100) : 0;
+      const seasonPoints = superCapas * 3 + Math.max(0, matchesPlayed - superCapas);
+
+      const entryIdx = updatedEntries.findIndex((se) => se.playerId === profile.id);
+      if (entryIdx >= 0) {
+        const current = updatedEntries[entryIdx];
+        updatedEntries[entryIdx] = {
+          ...current,
+          matchesPlayed,
+          wins: superCapas,
+          goals,
+          mvpCount: superCapas,
+          superCapas,
+          goalkeeperCapas,
+          capaEfficiencyPct,
+          yellowCards,
+          blueCards,
+          redCards,
+          seasonPoints,
+          updatedAt: nowStr,
+        };
+      } else if (matchesPlayed > 0 || goals > 0 || yellowCards > 0 || blueCards > 0 || redCards > 0) {
+        updatedEntries.push({
+          id: `se-${profile.id}`,
+          seasonId: defaultSeasonId || '33333333-3333-4333-8333-333333333301',
+          playerId: profile.id,
+          divisionId: profile.currentDivisionId || 'div-geral',
+          seasonPoints,
+          pendingPoints: 0,
+          matchesPlayed,
+          wins: superCapas,
+          draws: 0,
+          losses: 0,
+          goals,
+          assists: 0,
+          mvpCount: superCapas,
+          superCapas,
+          goalkeeperCapas,
+          capaEfficiencyPct,
+          yellowCards,
+          blueCards,
+          redCards,
+          cleanSheets: 0,
+          defensiveActions: 0,
+          status: 'elegivel',
+          updatedAt: nowStr,
+        });
+      }
+    }
+
+    return updatedEntries;
+  };
+
   // Reconciliação robusta de súmulas de peladas do Supabase (inclusões, alterações e exclusões)
-  const reconcileSumulas = (remoteSumulas: SumulaData[] | null) => {
-    if (remoteSumulas === null) return;
+  const reconcileSumulas = (remoteSumulas: SumulaData[] | null): SumulaData[] | null => {
+    if (remoteSumulas === null) return null;
     try {
       const ALL_KEY = 'futplay_todas_sumulas_peladas_v1';
       const ACTIVE_KEY = 'futplay_sumula_pelada_ativa_v1';
@@ -900,8 +1108,10 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
           })
         );
       }
+      return mergedList;
     } catch (err) {
       console.warn('Erro ao sincronizar súmulas com o armazenamento local:', err);
+      return null;
     }
   };
 
@@ -1070,9 +1280,8 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         supabaseService.getPeerEvaluations(),
       ]);
 
-      if (remoteSumulas !== null) {
-        reconcileSumulas(remoteSumulas);
-      }
+      const reconciledSumulas =
+        remoteSumulas !== null ? reconcileSumulas(remoteSumulas) : null;
 
         let mergedProfilesForAvatars: PlayerProfile[] | undefined;
         setState((prev) => {
@@ -1661,10 +1870,20 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         }
 
         const enrichedAuditLogs = ensureAthleteAuditLogs(mergedProfiles, mergedLogs);
+        const recalculatedSeasonEntries =
+          reconciledSumulas !== null
+            ? rebuildSeasonEntriesFromSumulas(
+                mergedProfiles,
+                prev.seasonEntries,
+                reconciledSumulas,
+                prev.seasons[0]?.id || '33333333-3333-4333-8333-333333333301'
+              )
+            : prev.seasonEntries;
         const next = {
           ...prev,
           users: mergedUsers,
           profiles: mergedProfiles,
+          seasonEntries: recalculatedSeasonEntries,
           peerEvaluations: mergedPeerEvals,
           auditLogs: enrichedAuditLogs,
           monthlyPayments: mergedPayments,
@@ -4853,45 +5072,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         });
     }
 
-    // 1. Participantes confirmados na chegada ou escalados
-    const confirmedArrivalNames = new Set(
-      (finalized.arrivalList || [])
-        .filter((a) => a.confirmed)
-        .map((a) => (a.playerName || '').trim().toLowerCase())
-    );
-
-    // 2. Mapeamento de gols por atleta (nome em minúsculo)
-    const goalsByPlayer: Record<string, number> = {};
-    Object.values(finalized.teamLineups || {}).forEach((lineup) => {
-      (lineup || []).forEach((item) => {
-        const pKey = (item.player || '').trim().toLowerCase();
-        const g = Number(item.goals) || 0;
-        if (pKey && g > 0) {
-          goalsByPlayer[pKey] = (goalsByPlayer[pKey] || 0) + g;
-        }
-      });
-    });
-
-    // 3. Mapeamento de cartões por atleta
-    const yellowByPlayer: Record<string, number> = {};
-    (finalized.yellowCards || []).forEach((name) => {
-      const pKey = (name || '').trim().toLowerCase();
-      if (pKey) yellowByPlayer[pKey] = (yellowByPlayer[pKey] || 0) + 1;
-    });
-
-    const blueByPlayer: Record<string, number> = {};
-    (finalized.blueCards || []).forEach((name) => {
-      const pKey = (name || '').trim().toLowerCase();
-      if (pKey) blueByPlayer[pKey] = (blueByPlayer[pKey] || 0) + 1;
-    });
-
-    const redByPlayer: Record<string, number> = {};
-    (finalized.redCards || []).forEach((name) => {
-      const pKey = (name || '').trim().toLowerCase();
-      if (pKey) redByPlayer[pKey] = (redByPlayer[pKey] || 0) + 1;
-    });
-
-    // 4. Identifica o time campeão da súmula para Super Capas
+    // Identifica o time campeão da súmula para o log de auditoria
     let championTeamName = '';
     let maxWins = -1;
     let maxDraws = -1;
@@ -4905,7 +5086,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       const lineup = (finalized.teamLineups && finalized.teamLineups[row.teamName]) || [];
       const teamG = lineup.reduce((acc, p) => acc + (Number(p.goals) || 0), 0);
 
-      if (pts > maxPts || (pts === maxPts && teamG > maxGoals)) {
+      if ((wins > 0 || draws > 0) && (pts > maxPts || (pts === maxPts && teamG > maxGoals))) {
         maxWins = wins;
         maxDraws = draws;
         maxGoals = teamG;
@@ -4913,97 +5094,26 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     });
 
-    const championLineup = championTeamName
-      ? (finalized.teamLineups?.[championTeamName] || [])
-      : [];
-    const championPlayerKeys = new Set(
-      championLineup.map((p) => (p.player || '').trim().toLowerCase())
-    );
-
-    // 5. Atualiza os SeasonEntries no estado da liga
-    setState((prev) => {
-      const updatedEntries = [...prev.seasonEntries];
-      const nowStr = new Date().toISOString();
-
-      prev.profiles.forEach((profile) => {
-        const pKey = (profile.displayName || '').trim().toLowerCase();
-
-        // Participou se estava confirmado na chegada OU se foi escalado em qualquer time
-        const isArrivalConfirmed = confirmedArrivalNames.has(pKey);
-        const isLineupMember = Object.values(finalized.teamLineups || {}).some((lineup) =>
-          (lineup || []).some((p) => (p.player || '').trim().toLowerCase() === pKey)
-        );
-        const participated = isArrivalConfirmed || isLineupMember;
-
-        const goalsToAdd = goalsByPlayer[pKey] || 0;
-        const yellowToAdd = yellowByPlayer[pKey] || 0;
-        const blueToAdd = blueByPlayer[pKey] || 0;
-        const redToAdd = redByPlayer[pKey] || 0;
-        const isSuperCapa = championPlayerKeys.has(pKey);
-        const isGk = profile.position === 'goleiro';
-
-        if (participated || goalsToAdd > 0 || yellowToAdd > 0 || blueToAdd > 0 || redToAdd > 0) {
-          const entryIdx = updatedEntries.findIndex((se) => se.playerId === profile.id);
-          if (entryIdx >= 0) {
-            const current = updatedEntries[entryIdx];
-            const newMatches = (current.matchesPlayed || 0) + (participated ? 1 : 0);
-            const newGoals = (current.goals || 0) + goalsToAdd;
-            const newYellow = (current.yellowCards || 0) + yellowToAdd;
-            const newBlue = (current.blueCards || 0) + blueToAdd;
-            const newRed = (current.redCards || 0) + redToAdd;
-            const newSuperCapas = (current.superCapas || current.mvpCount || 0) + (isSuperCapa ? 1 : 0);
-            const newGkCapas = (current.goalkeeperCapas || 0) + (isSuperCapa && isGk ? 1 : 0);
-            const newCapaPct = newMatches > 0 ? Math.round((newSuperCapas / newMatches) * 100) : 0;
-            const newPoints = (current.seasonPoints || 0) + (isSuperCapa ? 3 : participated ? 1 : 0);
-
-            updatedEntries[entryIdx] = {
-              ...current,
-              matchesPlayed: newMatches,
-              goals: newGoals,
-              yellowCards: newYellow,
-              blueCards: newBlue,
-              redCards: newRed,
-              superCapas: newSuperCapas,
-              goalkeeperCapas: newGkCapas,
-              capaEfficiencyPct: newCapaPct,
-              seasonPoints: newPoints,
-              updatedAt: nowStr,
-            };
-          } else {
-            const newMatches = participated ? 1 : 0;
-            const newGoals = goalsToAdd;
-            const newSuperCapas = isSuperCapa ? 1 : 0;
-            const newGkCapas = isSuperCapa && isGk ? 1 : 0;
-            const newCapaPct = newMatches > 0 ? Math.round((newSuperCapas / newMatches) * 100) : 0;
-
-            updatedEntries.push({
-              id: `se-${profile.id}-${Date.now()}`,
-              seasonId: prev.seasons[0]?.id || '33333333-3333-4333-8333-333333333301',
-              playerId: profile.id,
-              divisionId: profile.currentDivisionId || 'div-geral',
-              seasonPoints: isSuperCapa ? 3 : 1,
-              pendingPoints: 0,
-              matchesPlayed: newMatches,
-              wins: isSuperCapa ? 1 : 0,
-              draws: 0,
-              losses: 0,
-              goals: newGoals,
-              assists: 0,
-              mvpCount: newSuperCapas,
-              superCapas: newSuperCapas,
-              goalkeeperCapas: newGkCapas,
-              capaEfficiencyPct: newCapaPct,
-              yellowCards: yellowToAdd,
-              blueCards: blueToAdd,
-              redCards: redToAdd,
-              cleanSheets: 0,
-              defensiveActions: 0,
-              status: 'elegivel',
-              updatedAt: nowStr,
-            });
-          }
+    // 5. Recalcula SeasonEntries de forma 100% idempotente a partir de todas as súmulas finalizadas
+    //    (evita somar em dobro caso uma súmula seja reaberta ou finalizada novamente)
+    let allLocalSumulasForRebuild: SumulaData[] = [finalized];
+    try {
+      const rawAll = localStorage.getItem('futplay_todas_sumulas_peladas_v1');
+      if (rawAll) {
+        const parsedAll = JSON.parse(rawAll);
+        if (Array.isArray(parsedAll) && parsedAll.length > 0) {
+          allLocalSumulasForRebuild = parsedAll;
         }
-      });
+      }
+    } catch {}
+
+    setState((prev) => {
+      const updatedEntries = rebuildSeasonEntriesFromSumulas(
+        prev.profiles,
+        prev.seasonEntries,
+        allLocalSumulasForRebuild,
+        prev.seasons[0]?.id || '33333333-3333-4333-8333-333333333301'
+      );
 
       const sumulaLog: AuditLog = {
         id: `audit-sumula-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

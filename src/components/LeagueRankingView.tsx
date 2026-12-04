@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   CalendarCheck,
@@ -430,6 +430,13 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
 
   const [category, setCategory] = useState<ExcelRankingCategory>('artilharia');
   const [showAllRows, setShowAllRows] = useState<boolean>(false);
+  const [sumulasVersion, setSumulasVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const onSumulasChanged = () => setSumulasVersion((v) => v + 1);
+    window.addEventListener('futplay_sumulas_changed', onSumulasChanged);
+    return () => window.removeEventListener('futplay_sumulas_changed', onSumulasChanged);
+  }, []);
 
   const activeCity =
     cities.find((c) => c.id === selectedCityId) || cities[0];
@@ -467,6 +474,8 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
       }
     >();
 
+    let hasFinalizedSumulas = false;
+
     try {
       const finalizedSumulas = getStoredSumulas().filter((s) => {
         if (s.status !== 'finalizada') return false;
@@ -474,6 +483,7 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
         const sTeam = (s.teamName || '').trim().toLowerCase();
         return !sTeam || sTeam === 'meu time' || sTeam === targetTeamNorm;
       });
+      hasFinalizedSumulas = finalizedSumulas.length > 0;
 
       finalizedSumulas.forEach((s) => {
         const ensure = (name: string) => {
@@ -546,8 +556,13 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
           }
         });
         if (champTeam) {
-          (s.teamLineups?.[champTeam] || []).forEach((p) => {
-            if (p.player) ensure(p.player).superCapas += 1;
+          const champPlayers = new Set(
+            (s.teamLineups?.[champTeam] || [])
+              .map((p) => (p.player || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
+          champPlayers.forEach((k) => {
+            ensure(k).superCapas += 1;
           });
         }
       });
@@ -575,23 +590,30 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
 
         const sStat = sumulaStatsByName.get(profile.displayName.trim().toLowerCase());
 
-        const goals = Math.max(entry?.goals || 0, sStat?.goals || 0);
-        const presences = Math.max(entry?.matchesPlayed || 0, sStat?.presences || 0);
-        const superCapas = Math.max(
-          entry?.superCapas ?? entry?.mvpCount ?? 0,
-          sStat?.superCapas || 0
-        );
-        const goalkeeperCapas = Math.max(
-          entry?.goalkeeperCapas ?? 0,
-          profile.position === 'goleiro' ? sStat?.superCapas || 0 : 0
-        );
+        // Quando existem súmulas finalizadas da equipe, usa exatamente o consolidado delas (nunca soma/dobra com cache local antigo)
+        const goals = hasFinalizedSumulas ? sStat?.goals || 0 : entry?.goals || 0;
+        const presences = hasFinalizedSumulas ? sStat?.presences || 0 : entry?.matchesPlayed || 0;
+        const superCapas = hasFinalizedSumulas
+          ? sStat?.superCapas || 0
+          : entry?.superCapas ?? entry?.mvpCount ?? 0;
+        const goalkeeperCapas = hasFinalizedSumulas
+          ? profile.position === 'goleiro'
+            ? sStat?.superCapas || 0
+            : 0
+          : entry?.goalkeeperCapas ?? 0;
         const capaEfficiencyPct =
           presences > 0
             ? Math.round((superCapas / presences) * 100)
             : entry?.capaEfficiencyPct ?? 0;
-        const yellowCards = Math.max(entry?.yellowCards ?? 0, sStat?.yellowCards || 0);
-        const blueCards = Math.max(entry?.blueCards ?? 0, sStat?.blueCards || 0);
-        const redCards = Math.max(entry?.redCards ?? 0, sStat?.redCards || 0);
+        const yellowCards = hasFinalizedSumulas
+          ? sStat?.yellowCards || 0
+          : entry?.yellowCards ?? 0;
+        const blueCards = hasFinalizedSumulas
+          ? sStat?.blueCards || 0
+          : entry?.blueCards ?? 0;
+        const redCards = hasFinalizedSumulas
+          ? sStat?.redCards || 0
+          : entry?.redCards ?? 0;
         const totalCards = yellowCards + blueCards + redCards;
         const goalsAverage =
           presences > 0 ? Number((goals / presences).toFixed(2)) : 0;
@@ -728,6 +750,7 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
     profiles,
     selectedCityId,
     category,
+    sumulasVersion,
   ]);
 
   const searchedRows = enrichedRows;

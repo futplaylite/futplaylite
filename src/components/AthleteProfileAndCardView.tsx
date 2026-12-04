@@ -193,9 +193,18 @@ export const AthleteProfileAndCardView: React.FC<
     ) ||
     seasonEntries.find((se) => se.playerId === targetProfile.id);
 
+  const [sumulasVersion, setSumulasVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const onSumulasChanged = () => setSumulasVersion((v) => v + 1);
+    window.addEventListener('futplay_sumulas_changed', onSumulasChanged);
+    return () => window.removeEventListener('futplay_sumulas_changed', onSumulasChanged);
+  }, []);
+
   // Consolida também com súmulas finalizadas para garantir que o card sempre reflita a súmula homologada
   const sumulaAgg = useMemo(() => {
     const res = {
+      hasFinalizedSumulas: false,
       matchesPlayed: 0,
       goals: 0,
       superCapas: 0,
@@ -206,7 +215,14 @@ export const AthleteProfileAndCardView: React.FC<
     try {
       const pKey = targetProfile.displayName.trim().toLowerCase();
       if (!pKey) return res;
-      const sumulas = getStoredSumulas().filter((s) => s.status === 'finalizada');
+      const targetTeamNorm = (targetProfile.teamName || '').trim().toLowerCase();
+      const sumulas = getStoredSumulas().filter((s) => {
+        if (s.status !== 'finalizada') return false;
+        if (!targetTeamNorm || targetTeamNorm === 'meu time' || targetTeamNorm === 'sem time') return true;
+        const sTeam = (s.teamName || '').trim().toLowerCase();
+        return !sTeam || sTeam === 'meu time' || sTeam === targetTeamNorm;
+      });
+      res.hasFinalizedSumulas = sumulas.length > 0;
       for (const s of sumulas) {
         const arrived = (s.arrivalList || []).some(
           (a) => a.confirmed && (a.playerName || '').trim().toLowerCase() === pKey
@@ -261,30 +277,31 @@ export const AthleteProfileAndCardView: React.FC<
       }
     } catch {}
     return res;
-  }, [targetProfile.displayName, seasonEntries]);
+  }, [targetProfile.displayName, targetProfile.teamName, seasonEntries, sumulasVersion]);
 
+  const useSumulaTruth = sumulaAgg.hasFinalizedSumulas;
   const targetEntry = {
     seasonPoints: baseEntry?.seasonPoints || 0,
     pendingPoints: baseEntry?.pendingPoints || 0,
-    matchesPlayed: Math.max(baseEntry?.matchesPlayed || 0, sumulaAgg.matchesPlayed),
-    wins: baseEntry?.wins || 0,
+    matchesPlayed: useSumulaTruth ? sumulaAgg.matchesPlayed : baseEntry?.matchesPlayed || 0,
+    wins: useSumulaTruth ? sumulaAgg.superCapas : baseEntry?.wins || 0,
     draws: baseEntry?.draws || 0,
     losses: baseEntry?.losses || 0,
-    goals: Math.max(baseEntry?.goals || 0, sumulaAgg.goals),
+    goals: useSumulaTruth ? sumulaAgg.goals : baseEntry?.goals || 0,
     assists: baseEntry?.assists || 0,
-    mvpCount: Math.max(baseEntry?.mvpCount || 0, sumulaAgg.superCapas),
-    superCapas: Math.max(
-      baseEntry?.superCapas ?? baseEntry?.mvpCount ?? 0,
-      sumulaAgg.superCapas
-    ),
-    goalkeeperCapas: Math.max(
-      baseEntry?.goalkeeperCapas ?? 0,
-      targetProfile.position === 'goleiro' ? sumulaAgg.superCapas : 0
-    ),
+    mvpCount: useSumulaTruth ? sumulaAgg.superCapas : baseEntry?.mvpCount || 0,
+    superCapas: useSumulaTruth
+      ? sumulaAgg.superCapas
+      : baseEntry?.superCapas ?? baseEntry?.mvpCount ?? 0,
+    goalkeeperCapas: useSumulaTruth
+      ? targetProfile.position === 'goleiro'
+        ? sumulaAgg.superCapas
+        : 0
+      : baseEntry?.goalkeeperCapas ?? 0,
     capaEfficiencyPct: baseEntry?.capaEfficiencyPct,
-    yellowCards: Math.max(baseEntry?.yellowCards ?? 0, sumulaAgg.yellowCards),
-    blueCards: Math.max(baseEntry?.blueCards ?? 0, sumulaAgg.blueCards),
-    redCards: Math.max(baseEntry?.redCards ?? 0, sumulaAgg.redCards),
+    yellowCards: useSumulaTruth ? sumulaAgg.yellowCards : baseEntry?.yellowCards ?? 0,
+    blueCards: useSumulaTruth ? sumulaAgg.blueCards : baseEntry?.blueCards ?? 0,
+    redCards: useSumulaTruth ? sumulaAgg.redCards : baseEntry?.redCards ?? 0,
     cleanSheets: baseEntry?.cleanSheets || 0,
     defensiveActions: baseEntry?.defensiveActions || 0,
   };
