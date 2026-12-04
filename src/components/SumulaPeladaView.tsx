@@ -112,7 +112,7 @@ export const getStoredSumulas = (): SumulaData[] => {
     if (listRaw !== null) {
       const parsed = JSON.parse(listRaw);
       if (Array.isArray(parsed)) {
-        // Remove sumula de teste/demonstração legada
+        // Remove sumula de teste/demonstração legada e registros auxiliares (financeiro/agenda/auditoria)
         const realSumulas = parsed.filter(
           (s) =>
             s &&
@@ -122,39 +122,33 @@ export const getStoredSumulas = (): SumulaData[] => {
             s.id !== 'template' &&
             !s.id.startsWith('finance_ledger_') &&
             !s.id.startsWith('monthly_') &&
-            (s.status as string) !== 'financial_ledger'
+            !s.id.startsWith('pelada_schedule_') &&
+            !s.id.startsWith('audit_logs_') &&
+            !s.id.startsWith('user_session_') &&
+            !s.id.startsWith('evals_player_') &&
+            s.id !== 'futplay_peer_evaluations_ledger_v1' &&
+            (s.status === 'em_andamento' || s.status === 'finalizada' || (s.status as string) === 'cancelada')
         );
 
-        // Deduplicação: se houver mais de uma súmula 'em_andamento' para a mesma equipe,
-        // mantém apenas a principal (com mais confirmações ou mais recente) e mescla presenças
-        const activeByTeam: Record<string, SumulaData> = {};
-        const deduplicated: SumulaData[] = [];
-
+        // Deduplica estritamente por ID (nunca esconde súmulas reais com IDs distintos do Supabase,
+        // evitando que uma duplicata oculta "reapareça" magicamente quando a outra for finalizada)
+        const byId = new Map<string, SumulaData>();
         for (const s of realSumulas) {
-          const teamKey = (s.teamName || '').trim().toLowerCase();
-          if (s.status === 'em_andamento' && teamKey) {
-            if (!activeByTeam[teamKey]) {
-              activeByTeam[teamKey] = s;
-              deduplicated.push(s);
-            } else {
-              // Já existe uma súmula ativa para esse time: mescla confirmações da arrivalList
-              const existing = activeByTeam[teamKey];
-              (s.arrivalList || []).forEach((dupArrival: SumulaData['arrivalList'][number]) => {
-                const match = (existing.arrivalList || []).find(
-                  (a) => a.playerName.trim().toUpperCase() === dupArrival.playerName.trim().toUpperCase()
-                );
-                if (match) {
-                  if (dupArrival.confirmed) match.confirmed = true;
-                } else {
-                  existing.arrivalList = [...(existing.arrivalList || []), dupArrival];
-                }
-              });
-              // Descarta a duplicata
-            }
+          const existing = byId.get(s.id);
+          if (!existing) {
+            byId.set(s.id, s);
           } else {
-            deduplicated.push(s);
+            const existTime = new Date(existing.lastUpdated || 0).getTime();
+            const currTime = new Date(s.lastUpdated || 0).getTime();
+            if (
+              (s.status === 'finalizada' && existing.status !== 'finalizada') ||
+              (currTime > existTime && !(existing.status === 'finalizada' && s.status !== 'finalizada'))
+            ) {
+              byId.set(s.id, s);
+            }
           }
         }
+        const deduplicated = Array.from(byId.values());
 
         if (deduplicated.length !== parsed.length) {
           localStorage.setItem(ALL_SUMULAS_STORAGE_KEY, JSON.stringify(deduplicated));
@@ -381,6 +375,37 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
       if (currentUser?.role === 'admin') {
         return DEFAULT_INITIAL_SUMULA;
       }
+      // Evita criar uma segunda súmula 'em_andamento' caso o time já possua uma ativa
+      const existingActive = getStoredSumulas().find(
+        (s) =>
+          s.status === 'em_andamento' &&
+          Boolean(userTeam) &&
+          (s.teamName || '').trim().toLowerCase() === userTeam.toLowerCase()
+      );
+      if (existingActive) {
+        return {
+          ...DEFAULT_INITIAL_SUMULA,
+          ...existingActive,
+          teamName: existingActive.teamName || userTeam,
+          arrivalList:
+            existingActive.arrivalList && existingActive.arrivalList.length > 0
+              ? existingActive.arrivalList
+              : teamArrivals,
+          teamsGrid: existingActive.teamsGrid || DEFAULT_INITIAL_SUMULA.teamsGrid,
+          teamLineups: existingActive.teamLineups || DEFAULT_INITIAL_SUMULA.teamLineups,
+          yellowCards: existingActive.yellowCards || [],
+          blueCards: existingActive.blueCards || [],
+          redCards: existingActive.redCards || [],
+          goalkeepers:
+            existingActive.goalkeepers ||
+            syncFixedGoalkeepers(
+              existingActive.arrivalList && existingActive.arrivalList.length > 0
+                ? existingActive.arrivalList
+                : teamArrivals
+            ),
+          highlightGoals: existingActive.highlightGoals || [],
+        };
+      }
       const newId = `sumula-pelada-${Date.now()}`;
       return createCleanSumula({
         id: newId,
@@ -492,8 +517,9 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
           remote = await supabaseService.getPeladaSumulaById(currentSumula.id);
         }
 
-        // Se não localizou por ID exato, tenta localizar a súmula em andamento do time
-        if (!remote && userTeam) {
+        // Se não localizou por ID exato (apenas quando ainda está criando nova súmula em andamento),
+        // verifica se já existe uma súmula em andamento do time na nuvem para não duplicar
+        if (!remote && userTeam && isNew && currentSumula.status === 'em_andamento') {
           const allRemote = await supabaseService.getPeladaSumulas();
           if (allRemote && allRemote.length > 0) {
             const found = allRemote.find(
@@ -1145,15 +1171,16 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
         note: p.position === 'goleiro' ? 'Goleiro' : undefined,
       }));
 
+      // Reutiliza o mesmo ID quando a súmula atual ainda está em andamento (evita deixar súmula órfã duplicada no Supabase)
       const fresh: SumulaData = createCleanSumula({
-        id: `sumula-pelada-${Date.now()}`,
+        id: sumula.status === 'em_andamento' && sumula.id ? sumula.id : `sumula-pelada-${Date.now()}`,
         teamName: userTeam,
         createdByUserId: currentUser.id,
         createdByName: currentPlayerProfile?.displayName || currentUser.email.split('@')[0],
         arrivalList: teamArrivals,
       });
       setSumula(fresh);
-      saveSumulaToList(fresh);
+      saveSumulaToList(fresh, true);
     }
   };
 

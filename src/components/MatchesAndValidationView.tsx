@@ -598,22 +598,45 @@ export const MatchesAndValidationView: React.FC<
                   return tB - tA;
                 });
 
+              const activeInProgressSumula = filteredSumulas.find(
+                (s) => s.status === 'em_andamento'
+              );
+
               return (
                 <div className="space-y-2.5">
-                  {/* Botão de Criação de Súmula no INÍCIO da lista (Disponível exclusivamente para Treinadores) */}
+                  {/* Botão de Criação / Continuação de Súmula no INÍCIO da lista (Disponível exclusivamente para Treinadores) */}
                   {isCoach && (
                     <button
                       type="button"
                       onClick={() => {
+                        if (activeInProgressSumula) {
+                          setIsCreatingNewSumula(false);
+                          setSelectedSumulaId(activeInProgressSumula.id);
+                          setActiveSumulaView('pelada');
+                          notify(
+                            'info',
+                            'Súmula em Andamento Aberta',
+                            'Já existe uma súmula em andamento para sua equipe. Finalize ou exclua a atual antes de criar outra.'
+                          );
+                          return;
+                        }
                         setIsCreatingNewSumula(true);
                         setSelectedSumulaId(undefined);
                         setActiveSumulaView('pelada');
                       }}
                       className="w-full py-2.5 px-3 rounded-xl border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/60 hover:bg-blue-50 text-blue-700 font-black text-xs flex items-center justify-center gap-1.5 shadow-2xs hover:shadow-xs active:scale-[0.99] transition cursor-pointer mb-1"
-                      title="Abrir nova súmula de treino"
+                      title={
+                        activeInProgressSumula
+                          ? 'Continuar súmula em andamento'
+                          : 'Abrir nova súmula de treino'
+                      }
                     >
                       <PlusCircle className="h-4 w-4 text-blue-600" />
-                      <span>Nova Súmula</span>
+                      <span>
+                        {activeInProgressSumula
+                          ? 'Continuar Súmula em Andamento'
+                          : 'Nova Súmula'}
+                      </span>
                     </button>
                   )}
 
