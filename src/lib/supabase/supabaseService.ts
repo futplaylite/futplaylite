@@ -507,12 +507,17 @@ export const supabaseService = {
         return { success: false, error: `Erro ao atualizar senha no Supabase Auth: ${updateErr.message}` };
       }
 
-      // 2. Chama a RPC que valida a integridade e remove must_reset_password
+      // 2. Chama a RPC que valida a integridade e remove must_reset_password (quando instalada no banco)
       const { error: rpcErr } = await supabase.rpc(
         'complete_mandatory_password_reset_authenticated'
       );
       if (rpcErr) {
-        return { success: false, error: `Falha ao homologar redefinição no banco: ${rpcErr.message}` };
+        const isMissingRpc =
+          String(rpcErr.code || '') === 'PGRST202' ||
+          String(rpcErr.message || '').toLowerCase().includes('could not find the function');
+        if (!isMissingRpc) {
+          return { success: false, error: `Falha ao homologar redefinição no banco: ${rpcErr.message}` };
+        }
       }
 
       return { success: true };
@@ -906,7 +911,7 @@ export const supabaseService = {
     userId: string,
     updates: {
       displayName?: string;
-      avatarUrl?: string;
+      avatarUrl?: string | null;
       position?: PlayerPosition;
       dominantFoot?: DominantFoot;
       profileVisibility?: ProfileVisibility;
@@ -971,10 +976,14 @@ export const supabaseService = {
         if (updates.isTeamOwner !== undefined || updates.role !== undefined) {
           basePayload.is_team_owner = updates.role === 'coach' ? true : Boolean(updates.isTeamOwner);
         }
-        await supabase
+        const { error: basePErr } = await supabase
           .from('player_profiles')
           .update(basePayload)
           .or(`id.eq.${userId},user_id.eq.${userId}`);
+        if (basePErr) {
+          console.warn('Erro ao atualizar player_profiles no Supabase (fallback):', basePErr);
+          return false;
+        }
       }
 
       // Atualiza também na tabela users
@@ -2233,21 +2242,50 @@ export const supabaseService = {
   /**
    * Salva a súmula da pelada na tabela pelada_sumulas.
    * Apenas súmulas com status em_andamento ou finalizada são persistidas.
+   * Blindagem: nunca permite rebaixar uma súmula já 'finalizada' no banco de volta para 'em_andamento'
+   * (a reabertura só deve ocorrer pela operação explícita de reabertura).
    */
-  async savePeladaSumula(sumula: SumulaData): Promise<boolean> {
+  async savePeladaSumula(
+    sumula: SumulaData,
+    options?: { allowReopen?: boolean }
+  ): Promise<boolean> {
     if (!isSupabaseConfigured() || !supabase) return false;
     try {
       const nowIso = new Date().toISOString();
+      const targetStatus = sumula.status || 'em_andamento';
+
+      // Impede que abas antigas, debounce atrasado ou outros aparelhos rebaixem uma súmula já finalizada
+      if (targetStatus !== 'finalizada' && !options?.allowReopen && sumula.id) {
+        try {
+          const { data: existing } = await supabase
+            .from('pelada_sumulas')
+            .select('status')
+            .eq('id', sumula.id)
+            .maybeSingle();
+
+          if (existing?.status === 'finalizada') {
+            console.warn(
+              `[savePeladaSumula] Bloqueado rebaixamento indevido da súmula finalizada ${sumula.id} para "${targetStatus}".`
+            );
+            return false;
+          }
+        } catch {
+          // Segue se consulta prévia falhar por rede intermitente
+        }
+      }
 
       const payload: Record<string, any> = {
         id: sumula.id,
         team_name: sumula.teamName || 'Pelada',
-        status: sumula.status || 'em_andamento',
+        status: targetStatus,
         match_date: sumula.matchDate || null,
         start_time: sumula.startTime || null,
         created_by_user_id: sumula.createdByUserId || null,
         created_by_name: sumula.createdByName || null,
-        data: sumula as unknown as Record<string, unknown>,
+        data: {
+          ...sumula,
+          status: targetStatus,
+        } as unknown as Record<string, unknown>,
         last_updated: sumula.lastUpdated || nowIso,
       };
 

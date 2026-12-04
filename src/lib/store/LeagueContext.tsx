@@ -843,7 +843,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       for (const loc of localList) {
         if (!remoteIds.has(loc.id)) {
           const ageMs = now - new Date(loc.lastUpdated || 0).getTime();
-          if (ageMs < 45000 && loc.status === 'em_andamento') {
+          if (ageMs < 45000 && (loc.status === 'em_andamento' || loc.status === 'finalizada')) {
             resultMap.set(loc.id, loc);
           }
         } else {
@@ -851,7 +851,13 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
           if (rem) {
             const locTime = new Date(loc.lastUpdated || 0).getTime();
             const remTime = new Date(rem.lastUpdated || 0).getTime();
-            if (locTime > remTime) {
+            // Blindagem: um rascunho local 'em_andamento' NUNCA sobrescreve uma súmula já 'finalizada' na nuvem
+            if (rem.status === 'finalizada' && loc.status !== 'finalizada') {
+              resultMap.set(loc.id, rem);
+            } else if (loc.status === 'finalizada' && rem.status !== 'finalizada' && locTime > remTime) {
+              resultMap.set(loc.id, loc);
+              supabaseService.savePeladaSumula(loc).catch(() => {});
+            } else if (locTime > remTime) {
               resultMap.set(loc.id, loc);
             }
           }
@@ -866,7 +872,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
 
       localStorage.setItem(ALL_KEY, JSON.stringify(mergedList));
 
-      // Atualiza ou limpa a súmula ativa se a que estava ativa foi excluída
+      // Atualiza ou limpa a súmula ativa para refletir o status mais recente da nuvem
       const activeRaw = localStorage.getItem(ACTIVE_KEY);
       if (activeRaw) {
         try {
@@ -878,6 +884,8 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
             } else {
               localStorage.removeItem(ACTIVE_KEY);
             }
+          } else {
+            localStorage.setItem(ACTIVE_KEY, JSON.stringify(resultMap.get(activeLocal.id)));
           }
         } catch {}
       } else if (mergedList.length > 0) {
@@ -940,11 +948,18 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
   // v2 invalida caches antigos que marcaram falhas de rede como "sem foto" (|0).
   const AVATAR_SYNC_KEY = 'futplay_avatar_sync_v2';
   const isLoadingAvatarsRef = useRef<boolean>(false);
+  const pendingAvatarSyncRef = useRef<{
+    remoteProfiles: PlayerProfile[];
+    mergedSnapshot?: PlayerProfile[];
+  } | null>(null);
   const loadAvatarsInBackground = async (
     remoteProfiles: PlayerProfile[],
     mergedSnapshot?: PlayerProfile[]
   ) => {
-    if (isLoadingAvatarsRef.current) return;
+    if (isLoadingAvatarsRef.current) {
+      pendingAvatarSyncRef.current = { remoteProfiles, mergedSnapshot };
+      return;
+    }
     isLoadingAvatarsRef.current = true;
     try {
       let tracked: Record<string, string> = {};
@@ -1008,6 +1023,11 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       console.warn('Aviso ao carregar fotos de perfil em segundo plano:', err);
     } finally {
       isLoadingAvatarsRef.current = false;
+      const queued = pendingAvatarSyncRef.current;
+      if (queued) {
+        pendingAvatarSyncRef.current = null;
+        loadAvatarsInBackground(queued.remoteProfiles, queued.mergedSnapshot);
+      }
     }
   };
 
@@ -1884,7 +1904,13 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
                 newRow.data &&
                 (newRow.status === 'em_andamento' || newRow.status === 'finalizada' || newRow.status === 'cancelada')
               ) {
-                const updatedSumula = newRow.data as SumulaData;
+                const rawSumula = newRow.data as SumulaData;
+                const updatedSumula: SumulaData = {
+                  ...rawSumula,
+                  id: newRow.id || rawSumula.id,
+                  teamName: newRow.team_name || rawSumula.teamName,
+                  status: (newRow.status as 'em_andamento' | 'finalizada') || rawSumula.status,
+                };
                 const idx = list.findIndex((s) => s.id === updatedSumula.id);
                 if (idx >= 0) {
                   list[idx] = updatedSumula;
@@ -1892,6 +1918,16 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
                   list.unshift(updatedSumula);
                 }
                 localStorage.setItem(ALL_KEY, JSON.stringify(list));
+
+                const activeRaw = localStorage.getItem(ACTIVE_KEY);
+                if (activeRaw) {
+                  try {
+                    const active: SumulaData = JSON.parse(activeRaw);
+                    if (active.id === updatedSumula.id) {
+                      localStorage.setItem(ACTIVE_KEY, JSON.stringify(updatedSumula));
+                    }
+                  } catch {}
+                }
 
                 if (typeof window !== 'undefined') {
                   window.dispatchEvent(
@@ -2988,7 +3024,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const now = new Date().toISOString();
     const finalAvatar =
-      params.avatarUrl !== undefined
+      'avatarUrl' in params
         ? params.avatarUrl
         : currentPlayerProfile.avatarUrl;
 
@@ -3032,13 +3068,29 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
     }));
 
     if (isSupabaseConfigured() && currentUser?.id) {
-      supabaseService.updateProfile(currentUser.id, {
+      const profileUpdatePayload = {
         displayName: trimmedName,
-        avatarUrl: finalAvatar,
+        avatarUrl: finalAvatar ?? null,
         position: params.position,
         dominantFoot: params.dominantFoot,
         profileVisibility: params.profileVisibility,
-      });
+      };
+      supabaseService
+        .updateProfile(currentUser.id, profileUpdatePayload)
+        .then(async (saved) => {
+          if (!saved) {
+            await new Promise((r) => setTimeout(r, 800));
+            const retried = await supabaseService.updateProfile(currentUser.id, profileUpdatePayload);
+            if (!retried) {
+              notify(
+                'error',
+                'Falha ao Sincronizar Perfil',
+                'As alterações foram salvas neste aparelho, mas falharam ao sincronizar na nuvem. Tente salvar novamente.'
+              );
+            }
+          }
+        })
+        .catch(() => {});
     }
 
     notify(
@@ -4779,11 +4831,26 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       console.warn('Erro ao persistir súmula finalizada:', e);
     }
 
-    // Sincroniza súmula finalizada no Supabase online
+    // Sincroniza súmula finalizada no Supabase online (com retry automático caso haja oscilação de rede)
     if (isSupabaseConfigured()) {
-      supabaseService.savePeladaSumula(finalized).catch((err) => {
-        console.warn('Falha ao salvar súmula finalizada no Supabase:', err);
-      });
+      supabaseService
+        .savePeladaSumula(finalized)
+        .then(async (saved) => {
+          if (!saved) {
+            await new Promise((r) => setTimeout(r, 1200));
+            const retried = await supabaseService.savePeladaSumula(finalized);
+            if (!retried) {
+              notify(
+                'error',
+                'Aviso de Sincronização',
+                'A súmula foi finalizada localmente, mas houve falha ao enviar para o servidor. Verifique sua internet e abra a súmula novamente para sincronizar.'
+              );
+            }
+          }
+        })
+        .catch((err) => {
+          console.warn('Falha ao salvar súmula finalizada no Supabase:', err);
+        });
     }
 
     // 1. Participantes confirmados na chegada ou escalados

@@ -187,10 +187,25 @@ export const getStoredSumulas = (): SumulaData[] => {
 
 let onlineDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const saveSumulaToList = (sumulaToSave: SumulaData, immediateOnline = false) => {
+export const cancelPendingSumulaOnlineSync = () => {
+  if (onlineDebounceTimer) {
+    clearTimeout(onlineDebounceTimer);
+    onlineDebounceTimer = null;
+  }
+};
+
+export const saveSumulaToList = (
+  sumulaToSave: SumulaData,
+  immediateOnline = false,
+  syncOnline = true
+) => {
   try {
     const list = getStoredSumulas();
     const idx = list.findIndex((s) => s.id === sumulaToSave.id);
+    // Proteção local: nunca rebaixa uma súmula já finalizada no cache local via auto-save comum
+    if (idx >= 0 && list[idx].status === 'finalizada' && sumulaToSave.status !== 'finalizada' && syncOnline) {
+      return;
+    }
     let updatedList: SumulaData[];
     if (idx >= 0) {
       updatedList = list.map((s) => (s.id === sumulaToSave.id ? sumulaToSave : s));
@@ -212,17 +227,18 @@ export const saveSumulaToList = (sumulaToSave: SumulaData, immediateOnline = fal
   }
 
   // Sincronização online no Supabase com proteção inteligente de cota (debounce)
-  if (isSupabaseConfigured()) {
+  if (syncOnline && isSupabaseConfigured()) {
     if (immediateOnline) {
-      if (onlineDebounceTimer) clearTimeout(onlineDebounceTimer);
+      cancelPendingSumulaOnlineSync();
       supabaseService.savePeladaSumula(sumulaToSave).catch((err) => {
         console.warn('Falha assíncrona ao sincronizar súmula com Supabase:', err);
       });
       return;
     }
 
-    if (onlineDebounceTimer) clearTimeout(onlineDebounceTimer);
+    cancelPendingSumulaOnlineSync();
     onlineDebounceTimer = setTimeout(() => {
+      onlineDebounceTimer = null;
       supabaseService.savePeladaSumula(sumulaToSave).catch((err) => {
         console.warn('Falha assíncrona ao sincronizar súmula com Supabase:', err);
       });
@@ -315,7 +331,16 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
       }
       setIsReopening(false);
       setShowReopenModal(false);
-      setSumula((prev) => ({ ...prev, status: 'em_andamento' }));
+      const reopened: SumulaData = {
+        ...sumula,
+        status: 'em_andamento',
+        lastUpdated: new Date().toISOString(),
+      };
+      isApplyingRemoteRef.current = true;
+      setSumula(reopened);
+      // Atualiza cache local sem bloqueio de downgrade, pois a reabertura já foi autorizada no servidor
+      saveSumulaToList(reopened, false, false);
+      supabaseService.savePeladaSumula(reopened, { allowReopen: true }).catch(() => {});
       recordAuditLog({
         actionType: 'SUMULA_PELADA_REABERTA',
         entityType: 'pelada_sumulas',
@@ -423,14 +448,21 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     };
   }, []);
 
+  const latestSumulaRef = useRef<SumulaData>(sumula);
+  latestSumulaRef.current = sumula;
+  const canEditRef = useRef<boolean>(canEdit);
+  canEditRef.current = canEdit;
+  const hasMountedAutoSaveRef = useRef<boolean>(false);
+
   const handleExit = () => {
-    if (isDeletedRef.current) {
+    if (isDeletedRef.current || !canEditRef.current || latestSumulaRef.current.status === 'finalizada') {
+      cancelPendingSumulaOnlineSync();
       sumulaStopwatch.close();
       onBack();
       return;
     }
     const finalToSave: SumulaData = {
-      ...sumula,
+      ...latestSumulaRef.current,
       timerSeconds: sumulaStopwatch.seconds,
       isTimerRunning: sumulaStopwatch.isRunning,
       lastUpdated: new Date().toISOString(),
@@ -454,9 +486,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     let isMounted = true;
     const syncFromRemote = async () => {
       try {
+        const currentSumula = latestSumulaRef.current;
         let remote: SumulaData | null = null;
-        if (sumula.id) {
-          remote = await supabaseService.getPeladaSumulaById(sumula.id);
+        if (currentSumula.id) {
+          remote = await supabaseService.getPeladaSumulaById(currentSumula.id);
         }
 
         // Se não localizou por ID exato, tenta localizar a súmula em andamento do time
@@ -477,16 +510,28 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
         if (!isMounted || !remote || isDeletedRef.current) return;
 
         const remoteTime = new Date(remote.lastUpdated || 0).getTime();
-        const localTime = new Date(sumula.lastUpdated || 0).getTime();
+        const localTime = new Date(currentSumula.lastUpdated || 0).getTime();
+        const remoteFinalizedUpgrade =
+          remote.status === 'finalizada' && currentSumula.status !== 'finalizada';
 
-        // Se a versão do banco for mais nova que a local, atualiza imediatamente
-        if (remoteTime > localTime || (!sumula.id.startsWith('sumula-pelada-') && remote.id)) {
+        // Se a versão do banco for mais nova que a local OU foi finalizada remotamente, atualiza imediatamente
+        if (
+          remoteFinalizedUpgrade ||
+          remoteTime > localTime ||
+          (!currentSumula.id.startsWith('sumula-pelada-') && remote.id)
+        ) {
           isApplyingRemoteRef.current = true;
           setSumula((prev) => {
             const currentLocalTime = new Date(prev.lastUpdated || 0).getTime();
-            if (remoteTime > currentLocalTime || prev.id !== remote!.id) {
-              // Também atualiza o cache local
-              saveSumulaToList(remote!);
+            const isUpgradeToFinalized =
+              remote!.status === 'finalizada' && prev.status !== 'finalizada';
+            // Nunca rebaixa uma súmula já finalizada localmente por um sync atrasado em_andamento
+            if (prev.status === 'finalizada' && remote!.status !== 'finalizada' && remoteTime <= currentLocalTime) {
+              return prev;
+            }
+            if (isUpgradeToFinalized || remoteTime > currentLocalTime || prev.id !== remote!.id) {
+              // Atualiza apenas o cache local (syncOnline = false para não reenviar de volta ao Supabase!)
+              saveSumulaToList(remote!, false, false);
               return {
                 ...prev,
                 ...remote!,
@@ -503,10 +548,14 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     // 1. Busca imediatamente ao montar
     syncFromRemote();
 
-    // 2. Busca ao retornar foco à tela (ou quando o usuário desbloquear o aparelho); salva imediatamente ao ocultar
+    // 2. Busca ao retornar foco à tela (ou quando o usuário desbloquear o aparelho);
+    //    salva imediatamente ao ocultar APENAS se for treinador/admin editando súmula em andamento (usando ref atualizada!)
     const handleFocusOrVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        saveSumulaToList(sumula, true);
+        const current = latestSumulaRef.current;
+        if (canEditRef.current && current.status !== 'finalizada' && !isDeletedRef.current) {
+          saveSumulaToList(current, true);
+        }
       } else {
         syncFromRemote();
       }
@@ -516,7 +565,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
 
     // 3. Ao reestabelecer conexão com a internet
     const handleOnline = () => {
-      saveSumulaToList(sumula, true);
+      const current = latestSumulaRef.current;
+      if (canEditRef.current && current.status !== 'finalizada' && !isDeletedRef.current) {
+        saveSumulaToList(current, true);
+      }
       syncFromRemote();
     };
     window.addEventListener('online', handleOnline);
@@ -529,13 +581,18 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     };
   }, [sumula.id, userTeam]);
 
-  // Auto-salvar no localStorage e Supabase a cada alteração / preenchimento
+  // Auto-salvar no localStorage e Supabase APENAS quando treinador/admin edita súmula em andamento
   useEffect(() => {
+    if (!hasMountedAutoSaveRef.current) {
+      hasMountedAutoSaveRef.current = true;
+      return;
+    }
     if (isDeletedRef.current) return;
     if (isApplyingRemoteRef.current) {
       isApplyingRemoteRef.current = false;
       return;
     }
+    if (!canEdit || sumula.status === 'finalizada') return;
     try {
       const updated = {
         ...sumula,
@@ -2225,6 +2282,7 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                 type="button"
                 onClick={() => {
                   setShowFinalizeModal(false);
+                  cancelPendingSumulaOnlineSync();
                   const toFinalize: SumulaData = {
                     ...sumula,
                     status: 'finalizada',
@@ -2232,6 +2290,8 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                     isTimerRunning: false,
                     lastUpdated: new Date().toISOString(),
                   };
+                  isApplyingRemoteRef.current = true;
+                  latestSumulaRef.current = toFinalize;
                   finalizePeladaSumula(toFinalize);
                   setSumula(toFinalize);
                   setShowReceiptModal(true);

@@ -83,3 +83,55 @@ export function processCrestTransparentPng(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * Redimensiona e comprime fotos em modo paisagem (ex.: card Super Capas da Semana)
+ * para largura máxima de 960px (WebP/JPEG 72%), mantendo alta nitidez com tamanho leve (~60-120 KB)
+ * para sincronizar instantaneamente no Supabase e no localStorage de todos os atletas.
+ */
+export function compressLandscapePhotoToDataUrl(
+  file: File,
+  maxWidth = 960,
+  maxHeight = 720,
+  quality = 0.72
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler a foto selecionada.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagem inválido.'));
+      img.onload = () => {
+        const scale = Math.min(maxWidth / img.width, maxHeight / img.height, 1);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(reader.result as string);
+          return;
+        }
+
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+
+        try {
+          const webp = canvas.toDataURL('image/webp', quality);
+          if (webp.startsWith('data:image/webp') && webp.length < 220_000) {
+            resolve(webp);
+            return;
+          }
+        } catch {}
+
+        const jpeg = canvas.toDataURL('image/jpeg', quality);
+        resolve(jpeg);
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}

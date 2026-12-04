@@ -23,6 +23,7 @@ import { TeamCrestBadge } from './TeamCrestBadge';
 import { PlayerRatingModal } from './PlayerRatingModal';
 import { ShareCardModal } from './ShareCardModal';
 import { ShareSuperCapasModal } from './ShareSuperCapasModal';
+import { compressLandscapePhotoToDataUrl } from '../lib/utils/imageProcessors';
 import { SuperCapasCard } from './SuperCapasCard';
 import {
   getStoredSumulas,
@@ -498,7 +499,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         for (const loc of local) {
           if (!remoteIds.has(loc.id)) {
             const ageMs = now - new Date(loc.lastUpdated || 0).getTime();
-            if (ageMs < 45000 && loc.status === 'em_andamento') {
+            if (ageMs < 45000 && (loc.status === 'em_andamento' || loc.status === 'finalizada')) {
               resultMap.set(loc.id, loc);
             }
           } else {
@@ -506,7 +507,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             if (rem) {
               const locT = new Date(loc.lastUpdated || 0).getTime();
               const remT = new Date(rem.lastUpdated || 0).getTime();
-              if (locT > remT) resultMap.set(loc.id, loc);
+              if (rem.status === 'finalizada' && loc.status !== 'finalizada') {
+                resultMap.set(loc.id, rem);
+              } else if (loc.status === 'finalizada' && rem.status !== 'finalizada' && locT > remT) {
+                resultMap.set(loc.id, loc);
+              } else if (locT > remT) {
+                resultMap.set(loc.id, loc);
+              }
             }
           }
         }
@@ -570,32 +577,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }, [myTeamSumulas]);
 
-  const handleSuperCapasPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSuperCapasPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canRenewSuperCapasPhoto) return;
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const res = event.target?.result as string;
-      if (res) {
-        setSuperCapasPhoto(res);
-        try {
-          localStorage.setItem('futplay_super_capas_team_photo_v1', res);
-        } catch {}
 
-        // Sincroniza a foto na própria súmula ativa dos Super Capas para que todos os jogadores recebam pelo Supabase
-        if (latestSumulaWithGames) {
-          const updated: SumulaData = {
-            ...latestSumulaWithGames,
-            superCapasPhotoUrl: res,
-            lastUpdated: new Date().toISOString(),
-          };
-          saveSumulaToList(updated, true);
-          setStoredSumulas(getStoredSumulas());
+    try {
+      // Comprime a foto para ~60-120 KB antes de salvar (fotos brutas de celular de 5-12 MB falhavam no Supabase e localStorage)
+      const compressedDataUrl = await compressLandscapePhotoToDataUrl(file);
+      setSuperCapasPhoto(compressedDataUrl);
+      try {
+        localStorage.setItem('futplay_super_capas_team_photo_v1', compressedDataUrl);
+      } catch {}
+
+      // Sincroniza a foto na própria súmula ativa dos Super Capas para que todos os jogadores recebam pelo Supabase
+      if (latestSumulaWithGames) {
+        const updated: SumulaData = {
+          ...latestSumulaWithGames,
+          superCapasPhotoUrl: compressedDataUrl,
+          lastUpdated: new Date().toISOString(),
+        };
+        saveSumulaToList(updated, false, false);
+        setStoredSumulas(getStoredSumulas());
+
+        if (isSupabaseConfigured()) {
+          let synced = await supabaseService.savePeladaSumula(updated);
+          if (!synced) {
+            await new Promise((r) => setTimeout(r, 1000));
+            synced = await supabaseService.savePeladaSumula(updated);
+          }
+          if (synced) {
+            notify(
+              'success',
+              'Foto dos Super Capas Atualizada!',
+              'A foto foi otimizada e sincronizada na nuvem para todos os atletas do time.'
+            );
+          } else {
+            notify(
+              'error',
+              'Falha ao Sincronizar Foto',
+              'A foto aparece neste aparelho, mas não foi possível enviá-la ao servidor. Verifique sua conexão e tente novamente.'
+            );
+          }
         }
+      } else {
+        notify(
+          'info',
+          'Foto Salva Localmente',
+          'Nenhuma súmula com jogos foi encontrada para vincular a foto na nuvem.'
+        );
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      notify(
+        'error',
+        'Erro ao Processar Foto',
+        'Não foi possível processar a imagem selecionada. Tente outra foto (JPG ou PNG).'
+      );
+    }
   };
 
   const handleToggleSuperCapasActive = () => {
