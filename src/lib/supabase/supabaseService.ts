@@ -465,7 +465,9 @@ export const supabaseService = {
       }
 
       // 3. Carrega os dados do usuário e perfil do banco de dados
-      const lookup = await this.findUserByIdentifier(authData.user.id);
+      const lookup =
+        (await this.findUserByIdentifier(authData.user.id)) ||
+        (authData.user.email ? await this.findUserByIdentifier(authData.user.email) : null);
       if (!lookup || !lookup.user) {
         return { success: false, error: 'Perfil de usuário não encontrado no banco de dados.' };
       }
@@ -527,7 +529,7 @@ export const supabaseService = {
     profile: PlayerProfile;
     password?: string;
     birthDate?: string;
-  }): Promise<{ success: boolean; error?: string }> {
+  }): Promise<{ success: boolean; userId?: string; profileId?: string; error?: string }> {
     if (!isSupabaseConfigured() || !supabase) {
       return { success: false, error: 'Supabase não configurado' };
     }
@@ -544,47 +546,113 @@ export const supabaseService = {
       let finalUserId = isValidUUID(params.user.id)
         ? params.user.id
         : generateUUID();
+      let authUserId: string | undefined;
 
       const userEmail = params.user.email.toLowerCase().trim();
       const cleanDigits = params.user.whatsappNumber?.replace(/\D/g, '');
 
       // 0. Se forneceu senha, valida mínimo de 6 dígitos e registra no Supabase Auth (GoTrue com bcrypt)
-      if (params.password) {
-        if (params.password.trim().length < 6) {
+      //    Nunca prossegue para public.users se a criação das credenciais no Supabase Auth falhar.
+      if (params.password !== undefined) {
+        const cleanPassword = params.password.trim();
+        if (cleanPassword.length < 6) {
           return { success: false, error: 'A senha deve ter no mínimo 6 dígitos.' };
         }
-        try {
-          const { data: authData } = await supabase.auth.signUp({
+
+        const { data: authData, error: authErr } = await supabase.auth.signUp({
+          email: userEmail,
+          password: cleanPassword,
+        });
+
+        // GoTrue retorna identities = [] quando o e-mail já existe e confirmação de e-mail está ativa
+        const isObfuscatedExistingUser =
+          !authErr &&
+          Boolean(authData?.user) &&
+          Array.isArray(authData?.user?.identities) &&
+          authData.user.identities.length === 0;
+
+        const errMsgLower = (authErr?.message || '').toLowerCase();
+        const isAlreadyRegistered =
+          isObfuscatedExistingUser ||
+          errMsgLower.includes('already registered') ||
+          errMsgLower.includes('already been registered') ||
+          errMsgLower.includes('user_already_exists');
+
+        if (isAlreadyRegistered) {
+          // Permite recuperar cadastro órfão no Auth (existe em auth.users mas não em public.users) se a senha conferir
+          const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
             email: userEmail,
-            password: params.password.trim(),
+            password: cleanPassword,
           });
-          if (authData?.user?.id) {
-            finalUserId = authData.user.id;
+          if (!signInErr && signInData?.user?.id) {
+            authUserId = signInData.user.id;
+            finalUserId = signInData.user.id;
+          } else {
+            return {
+              success: false,
+              error:
+                'Este e-mail ou telefone já está cadastrado no sistema de autenticação. Faça login ou use "Esqueci minha senha".',
+            };
           }
-        } catch {
-          // Fallback para execução offline/mock
+        } else if (authErr) {
+          if (errMsgLower.includes('rate limit') || authErr.status === 429) {
+            return {
+              success: false,
+              error:
+                'Muitas tentativas de cadastro em sequência. Aguarde alguns minutos e tente novamente.',
+            };
+          }
+          if (errMsgLower.includes('password') || errMsgLower.includes('weak')) {
+            return {
+              success: false,
+              error:
+                'A senha informada não atende aos requisitos mínimos de segurança (mínimo 6 caracteres).',
+            };
+          }
+          if (errMsgLower.includes('invalid') && errMsgLower.includes('email')) {
+            return {
+              success: false,
+              error:
+                'O e-mail ou telefone informado não foi aceito pelo servidor de autenticação.',
+            };
+          }
+          return {
+            success: false,
+            error: `Falha ao registrar credenciais de acesso: ${authErr.message}`,
+          };
+        } else if (authData?.user?.id) {
+          authUserId = authData.user.id;
+          finalUserId = authData.user.id;
+        } else {
+          return {
+            success: false,
+            error:
+              'Não foi possível criar suas credenciais no servidor de autenticação. Tente novamente.',
+          };
         }
       }
 
-      // 0.1. Verifica se o usuário já existe no Supabase por e-mail ou celular para evitar conflito de chave única
-      try {
-        let lookup = supabase.from('users').select('id, email, whatsapp_number').limit(1);
-        if (cleanDigits && cleanDigits.length >= 8) {
-          const orFilter = [
-            `email.eq.${userEmail}`,
-            `whatsapp_number.eq.${cleanDigits}`,
-            `whatsapp_number.ilike.%${cleanDigits}%`,
-          ].join(',');
-          lookup = lookup.or(orFilter);
-        } else {
-          lookup = lookup.eq('email', userEmail);
+      // 0.1. Verifica se o usuário já existe no Supabase (apenas quando não houve criação/vinculação via Auth, para preservar 1:1 com auth.users.id)
+      if (!authUserId) {
+        try {
+          let lookup = supabase.from('users').select('id, email, whatsapp_number').limit(1);
+          if (cleanDigits && cleanDigits.length >= 8) {
+            const orFilter = [
+              `email.eq.${userEmail}`,
+              `whatsapp_number.eq.${cleanDigits}`,
+              `whatsapp_number.ilike.%${cleanDigits}%`,
+            ].join(',');
+            lookup = lookup.or(orFilter);
+          } else {
+            lookup = lookup.eq('email', userEmail);
+          }
+          const { data: existingUser } = await lookup.maybeSingle();
+          if (existingUser?.id) {
+            finalUserId = existingUser.id;
+          }
+        } catch {
+          // Ignora erro no lookup prévio
         }
-        const { data: existingUser } = await lookup.maybeSingle();
-        if (existingUser?.id) {
-          finalUserId = existingUser.id;
-        }
-      } catch {
-        // Ignora erro no lookup prévio
       }
 
       // 1. Inserir ou atualizar na tabela users (SEM coluna legada password_hash)
@@ -765,7 +833,7 @@ export const supabaseService = {
         }
       }
 
-      return { success: true };
+      return { success: true, userId: finalUserId, profileId: finalProfileId };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { success: false, error: msg };

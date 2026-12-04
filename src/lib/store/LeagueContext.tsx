@@ -272,6 +272,9 @@ interface LeagueContextValue extends LeagueState {
     message: string
   ) => void;
   registerNewAthlete: (params: {
+    userId?: string;
+    profileId?: string;
+    skipCloudSync?: boolean;
     displayName: string;
     email?: string;
     whatsappNumber?: string;
@@ -2751,8 +2754,8 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
     }
 
     const now = new Date().toISOString();
-    const newUserId = generateUUID();
-    const newPlayerId = generateUUID();
+    const newUserId = params.userId || generateUUID();
+    const newPlayerId = params.profileId || generateUUID();
 
     const isFirstUser = state.users.length === 0;
     const isOwner = Boolean(params.isTeamOwner);
@@ -2869,19 +2872,22 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
     }));
 
     // Sincroniza diretamente com o Supabase para persistência multi-dispositivo
+    // Quando skipCloudSync = true, o chamador (AuthLoginView) já realizou e validou registerAthleteInSupabase()
     if (isSupabaseConfigured()) {
       supabaseService.recordAuditLogInSupabase(newAudit).catch(() => {});
-      supabaseService
-        .registerAthleteInSupabase({
-          user: newUser,
-          profile: newProfile,
-          password: params.password,
-        })
-        .then((res) => {
-          if (!res.success) {
-            console.warn('Aviso ao sincronizar atleta com Supabase:', res.error);
-          }
-        });
+      if (!params.skipCloudSync) {
+        supabaseService
+          .registerAthleteInSupabase({
+            user: newUser,
+            profile: newProfile,
+            password: params.password,
+          })
+          .then((res) => {
+            if (!res.success) {
+              console.warn('Aviso ao sincronizar atleta com Supabase:', res.error);
+            }
+          });
+      }
     }
 
     if (assignedTeamName && assignedTeamCrest) {
@@ -2921,22 +2927,24 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       } catch {}
     }
 
-    setCurrentUserId(newUserId);
-    const newSessionToken = generateUUID();
-    try {
-      localStorage.setItem(ACTIVE_USER_STORAGE_KEY, newUserId);
-      localStorage.setItem('futplay_lite_auth_session_v3', 'true');
-      localStorage.setItem('futplay_lite_active_user_id_v3', newUserId);
-      localStorage.setItem(ACTIVE_SESSION_TOKEN_KEY, newSessionToken);
-    } catch {}
-    if (isSupabaseConfigured() && newUserId) {
-      supabaseService.registerActiveSession(newUserId, newSessionToken).catch(() => {});
+    if (!params.skipCloudSync) {
+      setCurrentUserId(newUserId);
+      const newSessionToken = generateUUID();
+      try {
+        localStorage.setItem(ACTIVE_USER_STORAGE_KEY, newUserId);
+        localStorage.setItem('futplay_lite_auth_session_v3', 'true');
+        localStorage.setItem('futplay_lite_active_user_id_v3', newUserId);
+        localStorage.setItem(ACTIVE_SESSION_TOKEN_KEY, newSessionToken);
+      } catch {}
+      if (isSupabaseConfigured() && newUserId) {
+        supabaseService.registerActiveSession(newUserId, newSessionToken).catch(() => {});
+      }
+      notify(
+        'success',
+        'Bem-vindo ao FutPlay Lite!',
+        `${trimmedName} ingressou oficialmente na temporada!`
+      );
     }
-    notify(
-      'success',
-      'Bem-vindo ao FutPlay Lite!',
-      `${trimmedName} ingressou oficialmente na temporada!`
-    );
     return newProfile;
   };
 

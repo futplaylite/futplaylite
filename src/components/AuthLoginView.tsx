@@ -24,7 +24,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useLeague } from '../lib/store/LeagueContext';
-import { supabase, supabaseService, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, supabaseService, isSupabaseConfigured, generateUUID } from '../lib/supabase';
 import { RosaliaCrest } from './RosaliaCrest';
 import { PWAInstallBanner } from './PWAInstallBanner';
 import { DominantFoot, PlayerPosition, User, PlayerProfile, TeamModality, UserRole } from '../types/league';
@@ -1000,14 +1000,108 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
       finalRole = 'player';
     }
 
-    // Registra o novo atleta no estado da liga com os dados do time e sem passos posteriores
+    const nowIso = new Date().toISOString();
+    let canonicalUserId = generateUUID();
+    let canonicalProfileId = generateUUID();
+    const targetCityId = selectedCityId || '11111111-1111-4111-8111-111111111101';
+    const targetDivisionId = '22222222-2222-4222-8222-222222222201';
+    const cleanNeighborhood = regNeighborhood.trim() || 'Centro';
+
+    // 1. Quando o Supabase está configurado, cria primeiro na nuvem (Auth + public.users + player_profiles)
+    //    em uma única chamada para evitar duplicidade no signUp e garantir que o UUID local seja o mesmo do auth.users.
+    if (isSupabaseConfigured()) {
+      const supUser: User = {
+        id: canonicalUserId,
+        email: finalEmail,
+        whatsappNumber: finalWhatsapp,
+        role: finalRole,
+        teamName: finalTeamName,
+        teamCrestUrl: finalTeamCrest,
+        teamCity: finalTeamCity,
+        teamModality: finalTeamModality,
+        teamInviteCode: finalTeamInviteCode,
+        isTeamOwner: finalIsOwner,
+        status: 'ativa',
+        createdAt: nowIso,
+        onboardingStep: 4,
+        onboardingCompleted: true,
+      };
+      const supProfile: PlayerProfile = {
+        id: canonicalProfileId,
+        userId: canonicalUserId,
+        displayName: trimmedName,
+        fullNamePrivate: trimmedName,
+        whatsappNumber: finalWhatsapp,
+        avatarColor: '#126B46',
+        cityId: targetCityId,
+        neighborhood: cleanNeighborhood,
+        position: regPosition,
+        dominantFoot: regFoot,
+        profileVisibility: 'publico',
+        currentRating: 1000,
+        ratingUncertainty: 100,
+        isProvisional: true,
+        currentDivisionId: targetDivisionId,
+        totalValidatedMatches: 0,
+        teamName: finalTeamName,
+        teamCrestUrl: finalTeamCrest,
+        teamCity: finalTeamCity,
+        teamModality: finalTeamModality,
+        teamInviteCode: finalTeamInviteCode,
+        isTeamOwner: finalIsOwner,
+        experimentalPositionScore: null,
+        badges: ['Estreante Planalto'],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      try {
+        const supSync = await supabaseService.registerAthleteInSupabase({
+          user: supUser,
+          profile: supProfile,
+          password: regPassword.trim(),
+          birthDate: regBirthDate.trim(),
+        });
+        if (!supSync.success) {
+          console.error('Falha de sincronização no Supabase:', supSync.error);
+          setIsSubmitting(false);
+          setLoginError(
+            supSync.error || 'Erro ao salvar no banco de dados. Tente novamente.'
+          );
+          return;
+        }
+        if (supSync.userId) {
+          canonicalUserId = supSync.userId;
+        }
+        if (supSync.profileId) {
+          canonicalProfileId = supSync.profileId;
+        }
+      } catch (syncErr) {
+        console.error('Erro ao conectar com Supabase durante registro:', syncErr);
+        setIsSubmitting(false);
+        setLoginError(
+          `Erro de conexão com o Supabase: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`
+        );
+        return;
+      }
+
+      // Conta salva no banco: descarta eventual conta antiga que existia só no aparelho
+      if (staleLocalUserId && staleLocalUserId !== canonicalUserId) {
+        removeLocalUserSilently(staleLocalUserId);
+      }
+    }
+
+    // 2. Registra o novo atleta no estado local da liga com os IDs canônicos (sem disparar um segundo signUp)
     const created = registerNewAthlete({
+      userId: canonicalUserId,
+      profileId: canonicalProfileId,
+      skipCloudSync: isSupabaseConfigured(),
       displayName: trimmedName,
       email: finalEmail,
       whatsappNumber: finalWhatsapp,
       password: regPassword.trim(),
-      cityId: selectedCityId,
-      neighborhood: regNeighborhood.trim() || 'Centro',
+      cityId: targetCityId,
+      neighborhood: cleanNeighborhood,
       position: regPosition,
       dominantFoot: regFoot,
       profileVisibility: 'publico',
@@ -1020,95 +1114,40 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     });
 
     if (created) {
-      // Sincroniza e aguarda explicitamente o salvamento no Supabase
-      if (isSupabaseConfigured()) {
-        const supUser: User = {
-          id: created.userId,
-          email: finalEmail,
-          whatsappNumber: finalWhatsapp,
-          role: finalRole,
-          teamName: finalTeamName,
-          teamCrestUrl: finalTeamCrest,
-          teamCity: finalTeamCity,
-          teamModality: finalTeamModality,
-          teamInviteCode: finalTeamInviteCode,
-          isTeamOwner: finalIsOwner,
-          status: 'ativa',
-          createdAt: new Date().toISOString(),
-          onboardingStep: 4,
-          onboardingCompleted: true,
-        };
-        const supProfile: PlayerProfile = {
-          ...created,
-          teamName: finalTeamName,
-          teamCrestUrl: finalTeamCrest,
-          teamCity: finalTeamCity,
-          teamModality: finalTeamModality,
-          teamInviteCode: finalTeamInviteCode,
-          isTeamOwner: finalIsOwner,
-        };
-        try {
-          const supSync = await supabaseService.registerAthleteInSupabase({
-            user: supUser,
-            profile: supProfile,
-            password: regPassword.trim(),
-            birthDate: regBirthDate.trim(),
-          });
-          if (!supSync.success) {
-            console.error('Falha de sincronização no Supabase:', supSync.error);
-            // Desfaz o registro local para não deixar conta "fantasma" no aparelho
-            removeLocalUserSilently(created.userId);
-            setIsSubmitting(false);
-            setLoginError(`Erro ao salvar no banco de dados: ${supSync.error || 'Falha na resposta do servidor'}`);
-            return;
-          }
-        } catch (syncErr) {
-          console.error('Erro ao conectar com Supabase durante registro:', syncErr);
-          removeLocalUserSilently(created.userId);
-          setIsSubmitting(false);
-          setLoginError(`Erro de conexão com o Supabase: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`);
-          return;
-        }
+      const activatedUser: User = {
+        id: created.userId,
+        email: finalEmail,
+        whatsappNumber: finalWhatsapp,
+        role: finalRole,
+        teamName: finalTeamName,
+        teamCrestUrl: finalTeamCrest,
+        teamCity: finalTeamCity,
+        teamModality: finalTeamModality,
+        teamInviteCode: finalTeamInviteCode,
+        isTeamOwner: finalIsOwner,
+        status: 'ativa',
+        createdAt: nowIso,
+        onboardingStep: 4,
+        onboardingCompleted: true,
+      };
+      const activatedProfile: PlayerProfile = {
+        ...created,
+        teamName: finalTeamName,
+        teamCrestUrl: finalTeamCrest,
+        teamCity: finalTeamCity,
+        teamModality: finalTeamModality,
+        teamInviteCode: finalTeamInviteCode,
+        isTeamOwner: finalIsOwner,
+      };
 
-        // Conta salva no banco: descarta a conta antiga que existia só no aparelho
-        if (staleLocalUserId && staleLocalUserId !== created.userId) {
-          removeLocalUserSilently(staleLocalUserId);
-        }
-      }
-
-      setActiveUserWithData(
-        {
-          id: created.userId,
-          email: finalEmail,
-          whatsappNumber: finalWhatsapp,
-          role: finalRole,
-          teamName: finalTeamName,
-          teamCrestUrl: finalTeamCrest,
-          teamCity: finalTeamCity,
-          teamModality: finalTeamModality,
-          teamInviteCode: finalTeamInviteCode,
-          isTeamOwner: finalIsOwner,
-          status: 'ativa',
-          createdAt: new Date().toISOString(),
-          onboardingStep: 4,
-          onboardingCompleted: true,
-        },
-        {
-          ...created,
-          teamName: finalTeamName,
-          teamCrestUrl: finalTeamCrest,
-          teamCity: finalTeamCity,
-          teamModality: finalTeamModality,
-          teamInviteCode: finalTeamInviteCode,
-          isTeamOwner: finalIsOwner,
-        }
-      );
+      setActiveUserWithData(activatedUser, activatedProfile);
 
       try {
         localStorage.setItem('futplay_lite_auth_session_v3', 'true');
         localStorage.setItem('futplay_lite_active_user_id_v3', created.userId);
       } catch {}
 
+      setIsSubmitting(false);
       notify(
         'success',
         'Conta criada com sucesso!',
