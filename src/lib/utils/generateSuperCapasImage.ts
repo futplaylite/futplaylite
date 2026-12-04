@@ -226,7 +226,24 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
   file: File;
 }> {
   const WIDTH = 1080;
-  const HEIGHT = 1880;
+  const totalAthletes = data.players.length;
+  const playerCardH = 86;
+  const playerGap = 12;
+  const listHeaderH = 74;
+  const listBottomPad = 24;
+  const rowsHeight =
+    totalAthletes > 0
+      ? totalAthletes * playerCardH + (totalAthletes - 1) * playerGap
+      : 96;
+  const listContainerH = listHeaderH + rowsHeight + listBottomPad;
+
+  const photoY = 335;
+  const photoH = 535; // 16:9 perfeito
+  const metricsY = photoY + photoH + 24;
+  const metricsH = 100;
+  const listStartY = metricsY + metricsH + 24;
+  const footerAreaH = 124;
+  const HEIGHT = listStartY + listContainerH + footerAreaH;
 
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;
@@ -234,10 +251,23 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Não foi possível obter o contexto 2D do Canvas.');
 
-  // 1. FUNDO COM A IMAGEM DO ESTÁDIO COM REFLETORES + GRADIENTE OVERLAY
+  // 1. FUNDO COM A IMAGEM DO ESTÁDIO COM REFLETORES (COM COVER PROPORCIONAL PARA QUALQUER ALTURA) + GRADIENTE OVERLAY
   const bgImg = await loadImageSafe('/images/stadium-super-capas.jpg');
   if (bgImg) {
-    ctx.drawImage(bgImg, 0, 0, WIDTH, HEIGHT);
+    const bgRatio = bgImg.width / bgImg.height;
+    const canvasRatio = WIDTH / HEIGHT;
+    let drawW = WIDTH;
+    let drawH = HEIGHT;
+    let drawX = 0;
+    let drawY = 0;
+    if (bgRatio > canvasRatio) {
+      drawW = HEIGHT * bgRatio;
+      drawX = (WIDTH - drawW) / 2;
+    } else {
+      drawH = WIDTH / bgRatio;
+      drawY = 0;
+    }
+    ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
     // Overlay noturno com gradiente translúcido para preservar legibilidade idêntico ao modelo
     const overlayGrad = ctx.createLinearGradient(0, 0, 0, HEIGHT);
     overlayGrad.addColorStop(0, 'rgba(10, 20, 53, 0.68)');
@@ -282,77 +312,267 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
 
 
 
-  // 4. CABEÇALHO COM TROFÉU 3D + "SUPER CAPAS DA SEMANA" À ESQUERDA
-  const trophyW = 100;
-  const trophyH = 100;
-  const headerY = 135;
-  const trophyX = 64;
+/**
+ * Desenha um ramo de louro dourado curvado no Canvas (lado esquerdo ou espelhado à direita)
+ */
+function drawLaurelBranch(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  scale: number,
+  mirrored: boolean
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (mirrored) ctx.scale(-scale, scale);
+  else ctx.scale(scale, scale);
 
-  drawTrophy3D(ctx, trophyX, headerY, trophyW, trophyH);
+  const grad = ctx.createLinearGradient(0, 0, 76, 128);
+  grad.addColorStop(0, '#FEF08A');
+  grad.addColorStop(0.45, '#FACC15');
+  grad.addColorStop(1, '#CA8A04');
+
+  ctx.shadowColor = 'rgba(250, 204, 21, 0.5)';
+  ctx.shadowBlur = 10;
+
+  // Haste principal curvada
+  ctx.beginPath();
+  ctx.moveTo(62, 118);
+  ctx.bezierCurveTo(28, 104, 14, 76, 18, 42);
+  ctx.bezierCurveTo(20, 26, 28, 14, 40, 6);
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  const drawLeaf = (cx: number, cy: number, rx: number, ry: number, angle: number) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(-rx, 0);
+    ctx.quadraticCurveTo(0, -ry, rx, 0);
+    ctx.quadraticCurveTo(0, ry, -rx, 0);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+  };
+
+  // Folha da ponta
+  drawLeaf(48, 4, 9, 4, -0.25);
+
+  // Pares de folhas externas e internas
+  const nodes: Array<[number, number, number]> = [
+    [32, 16, -0.85],
+    [24, 30, -1.15],
+    [19, 46, -1.4],
+    [18, 64, -1.65],
+    [22, 80, -1.95],
+    [32, 96, -2.25],
+    [45, 109, -2.55],
+  ];
+
+  nodes.forEach(([nx, ny, tangent]) => {
+    // Folha externa (esquerda)
+    drawLeaf(nx - 9, ny - 6, 11, 4.4, tangent - 0.55);
+    // Folha interna (direita)
+    drawLeaf(nx + 12, ny + 2, 11, 4.4, tangent + 1.35);
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Desenha uma estrela dourada de 5 pontas no Canvas
+ */
+function drawGoldStar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number
+) {
+  const innerR = outerR * 0.45;
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = (Math.PI / 5) * i - Math.PI / 2;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#FACC15';
+  ctx.shadowColor = 'rgba(250, 204, 21, 0.75)';
+  ctx.shadowBlur = 8;
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Desenha um mini ícone de calendário com topo vermelho e dia numérico no Canvas
+ */
+function drawCalendarDayBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  dayText: string
+) {
+  ctx.save();
+  roundRect(ctx, x, y, size, size, 5);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
 
   ctx.save();
-  const textX = trophyX + trophyW + 20;
-  ctx.textAlign = 'left';
+  roundRect(ctx, x, y, size, size, 5);
+  ctx.clip();
+  ctx.fillStyle = '#DC2626';
+  ctx.fillRect(x, y, size, size * 0.34);
+  ctx.restore();
+
+  // Pontinhos brancos do espiral
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.arc(x + size * 0.3, y + size * 0.17, 1.8, 0, Math.PI * 2);
+  ctx.arc(x + size * 0.7, y + size * 0.17, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Dia numérico
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `900 ${Math.round(size * 0.46)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(dayText, x + size / 2, y + size * 0.68);
+  ctx.restore();
+}
+
+  // 4. CABEÇALHO CENTRALIZADO: TROFÉU NO TOPO + FEIXE CIANO + LOUROS + "SUPER CAPAS DA SEMANA"
+  const centerX = WIDTH / 2;
+  const trophyW = 86;
+  const trophyH = 86;
+  const trophyY = 52;
+
+  // Feixe horizontal azul-ciano atrás da base do troféu
+  ctx.save();
+  const beamY = trophyY + trophyH - 12;
+  const beamGrad = ctx.createLinearGradient(centerX - 240, beamY, centerX + 240, beamY);
+  beamGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+  beamGrad.addColorStop(0.5, 'rgba(103, 232, 249, 0.95)');
+  beamGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = beamGrad;
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.9)';
+  ctx.shadowBlur = 16;
+  ctx.fillRect(centerX - 240, beamY - 2, 480, 4);
+  ctx.restore();
+
+  drawTrophy3D(ctx, centerX - trophyW / 2, trophyY, trophyW, trophyH);
+
+  // Ramos de louro dourados flanqueando o título
+  drawLaurelBranch(ctx, centerX - 365, 118, 1.05, false);
+  drawLaurelBranch(ctx, centerX + 365, 118, 1.05, true);
+
+  ctx.save();
+  ctx.textAlign = 'center';
 
   // "SUPER CAPAS"
-  ctx.font = '900 italic 52px system-ui, sans-serif';
+  ctx.font = '900 italic 62px system-ui, sans-serif';
   ctx.fillStyle = '#FFFFFF';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 4;
-  ctx.fillText('SUPER CAPAS', textX, headerY + 46);
+  ctx.fillText('SUPER CAPAS', centerX, 192);
 
   // "DA SEMANA"
-  const goldTextGrad = ctx.createLinearGradient(textX, headerY + 55, textX + 320, headerY + 95);
-  goldTextGrad.addColorStop(0, '#FDE047');
+  const goldTextGrad = ctx.createLinearGradient(centerX, 200, centerX, 256);
+  goldTextGrad.addColorStop(0, '#FEF08A');
   goldTextGrad.addColorStop(0.5, '#FACC15');
   goldTextGrad.addColorStop(1, '#EAB308');
   ctx.fillStyle = goldTextGrad;
   ctx.shadowColor = 'rgba(245, 158, 11, 0.55)';
   ctx.shadowBlur = 16;
-  ctx.fillText('DA SEMANA', textX, headerY + 95);
+  ctx.fillText('DA SEMANA', centerX, 248);
   ctx.restore();
 
-  // 5. SUB-BADGES: "EQUIPE CAMPEÃ: TIME 02" & "SEMANA DE 27/10/2026" LADO A LADO
+  // 5. SUB-BADGES: PILLS NEON CIANO LADO A LADO
   const photoX = 64;
   const photoW = WIDTH - photoX * 2; // 952px
-  const badgesY = 265;
+  const badgesY = 272;
   const badgeH = 50;
   const pillsGap = 16;
   const pillW = (photoW - pillsGap) / 2;
   const pill1X = photoX;
   const pill2X = photoX + pillW + pillsGap;
 
-  // Pill 1: Equipe Campeã
+  const matchDay = (() => {
+    const raw = (data.matchDate || '').trim();
+    const brMatch = raw.match(/^(\d{1,2})\//);
+    if (brMatch) return brMatch[1].padStart(2, '0');
+    const isoMatch = raw.match(/^\d{4}-\d{2}-(\d{1,2})/);
+    if (isoMatch) return isoMatch[1].padStart(2, '0');
+    return String(new Date().getDate()).padStart(2, '0');
+  })();
+
+  // Pill 1: Equipe Campeã (Estrela + EQUIPE CAMPEÃ: em branco + nome em dourado)
   ctx.save();
   roundRect(ctx, pill1X, badgesY, pillW, badgeH, 25);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillStyle = 'rgba(6, 17, 43, 0.92)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(59, 130, 246, 0.85)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
+  ctx.shadowBlur = 14;
   ctx.stroke();
+  ctx.shadowBlur = 0;
 
-  ctx.textAlign = 'center';
-  ctx.font = '900 18px system-ui, sans-serif';
+  const labelPart = 'EQUIPE CAMPEÃ: ';
+  const teamPart = data.teamName.toUpperCase();
+  ctx.font = '700 italic 19px system-ui, sans-serif';
+  const labelW = ctx.measureText(labelPart).width;
+  ctx.font = '900 italic 19px system-ui, sans-serif';
+  const teamW = ctx.measureText(teamPart).width;
+  const starGap = 28;
+  const totalP1W = starGap + labelW + teamW;
+  const p1StartX = pill1X + (pillW - totalP1W) / 2;
+
+  drawGoldStar(ctx, p1StartX + 10, badgesY + badgeH / 2, 11);
+  ctx.textAlign = 'left';
+  ctx.font = '700 italic 19px system-ui, sans-serif';
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillText(labelPart, p1StartX + starGap, badgesY + 32);
+  ctx.font = '900 italic 19px system-ui, sans-serif';
   ctx.fillStyle = '#FACC15';
-  ctx.fillText(`⭐ EQUIPE CAMPEÃ: ${data.teamName.toUpperCase()}`, pill1X + pillW / 2, badgesY + 32);
+  ctx.fillText(teamPart, p1StartX + starGap + labelW, badgesY + 32);
 
-  // Pill 2: Data da Semana
+  // Pill 2: Data da Semana (Mini calendário vermelho/branco + SEMANA DE DD/MM/AAAA)
   roundRect(ctx, pill2X, badgesY, pillW, badgeH, 25);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillStyle = 'rgba(6, 17, 43, 0.92)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(59, 130, 246, 0.85)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
+  ctx.shadowBlur = 14;
   ctx.stroke();
+  ctx.shadowBlur = 0;
 
-  ctx.font = '800 18px system-ui, sans-serif';
-  ctx.fillStyle = '#BFDBFE';
-  ctx.fillText(`📅 SEMANA DE ${data.matchDate}`, pill2X + pillW / 2, badgesY + 32);
+  const weekText = `SEMANA DE ${data.matchDate}`;
+  ctx.font = '900 italic 19px system-ui, sans-serif';
+  const weekW = ctx.measureText(weekText).width;
+  const calSize = 26;
+  const calGap = 12;
+  const totalP2W = calSize + calGap + weekW;
+  const p2StartX = pill2X + (pillW - totalP2W) / 2;
+
+  drawCalendarDayBadge(ctx, p2StartX, badgesY + (badgeH - calSize) / 2, calSize, matchDay);
+  ctx.textAlign = 'left';
+  ctx.font = '900 italic 19px system-ui, sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(weekText, p2StartX + calSize + calGap, badgesY + 32);
   ctx.restore();
 
-  // 6. FOTO EM MODO PAISAGEM COM MOLDURA DOURADA VIBRANTE
-  const photoY = 335;
-  const photoH = 535; // 16:9 perfeito
+  // 6. FOTO EM MODO PAISAGEM COM MOLDURA DOURADA VIBRANTE (SOMENTE A FOTO, SEM SELOS/BOTÕES POR CIMA)
   const photoRadius = 24;
 
   const teamImg = await loadImageSafe(data.teamPhotoUrl);
@@ -391,51 +611,6 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
     ctx.fillText(`👑 ${data.teamName.toUpperCase()}`, photoX + photoW / 2, photoY + photoH / 2);
   }
 
-  // Local sutil no Canto Inferior Direito da Foto
-  const venueTitle = data.venueName || 'Arena Society Planalto - BA';
-  if (venueTitle) {
-    const venueText = `📍 ${venueTitle}`;
-    ctx.save();
-    ctx.font = '700 18px system-ui, sans-serif';
-    const venueMetrics = ctx.measureText(venueText);
-    const pillW = venueMetrics.width + 24;
-    const pillH = 34;
-    const pillX = photoX + photoW - pillW - 16;
-    const pillY = photoY + photoH - pillH - 16;
-
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 17);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillText(venueText, pillX + 12, pillY + 23);
-    ctx.restore();
-  }
-
-  // Botões de Carrossel Laterais (< e >)
-  const drawCarouselArrow = (btnX: number, btnY: number, arrow: string) => {
-    ctx.beginPath();
-    ctx.arc(btnX, btnY, 22, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.font = '800 20px system-ui, sans-serif';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(arrow, btnX, btnY + 7);
-  };
-
-  drawCarouselArrow(photoX + 36, photoY + photoH / 2, '‹');
-  drawCarouselArrow(photoX + photoW - 36, photoY + photoH / 2, '›');
-
   ctx.restore();
 
   // Borda ao redor da foto (Dourada e com Glow)
@@ -448,34 +623,7 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
   ctx.stroke();
   ctx.restore();
 
-  // Selo no Canto Superior Esquerdo da Foto: "TIME 02 CAMPEÃO"
-  ctx.save();
-  const championBadgeW = 240;
-  const championBadgeH = 58;
-  roundRect(ctx, photoX + 20, photoY + 20, championBadgeW, championBadgeH, 16);
-  ctx.fillStyle = 'rgba(10, 20, 53, 0.9)';
-  ctx.fill();
-  ctx.strokeStyle = '#FACC15';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  // Coroa
-  ctx.font = '24px system-ui, sans-serif';
-  ctx.fillText('👑', photoX + 36, photoY + 56);
-
-  ctx.textAlign = 'left';
-  ctx.font = '900 13px system-ui, sans-serif';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(data.teamName.toUpperCase(), photoX + 74, photoY + 42);
-
-  ctx.font = '900 17px system-ui, sans-serif';
-  ctx.fillStyle = '#FACC15';
-  ctx.fillText('CAMPEÃO', photoX + 74, photoY + 65);
-  ctx.restore();
-
   // 7. PAINEL DE MÉTRICAS EM 3 CARDS NEON AZUIS
-  const metricsY = photoY + photoH + 24;
-  const metricsH = 100;
   const metricsGap = 16;
   const colW = (photoW - metricsGap * 2) / 3;
 
@@ -517,10 +665,7 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
     ctx.restore();
   });
 
-  // 8. CONTAINER DO ELENCO DOS ATLETAS VENCEDORES
-  const listStartY = metricsY + metricsH + 24;
-  const listContainerH = 670;
-
+  // 8. CONTAINER DO ELENCO DOS ATLETAS VENCEDORES (ALTURA DINÂMICA PARA TODOS OS ATLETAS)
   ctx.save();
   roundRect(ctx, photoX, listStartY, photoW, listContainerH, 24);
   ctx.fillStyle = 'rgba(10, 20, 53, 0.85)';
@@ -555,14 +700,10 @@ export async function generateSuperCapasImage(data: SuperCapasImageData): Promis
   ctx.stroke();
   ctx.restore();
 
-  // 9. LINHAS DOS ATLETAS COM MEDALHA, CAMISA SVG, GOLS E ARTILHEIRO
-  const cardListY = listStartY + 74;
-  const totalAthletes = data.players.length;
-  const maxPlayersToShow = Math.min(6, totalAthletes);
-  const playerCardH = 86;
-  const playerGap = 12;
+  // 9. LINHAS DOS ATLETAS COM MEDALHA, CAMISA SVG, GOLS E ARTILHEIRO (TODOS OS ATLETAS DA LISTA)
+  const cardListY = listStartY + listHeaderH;
 
-  for (let i = 0; i < maxPlayersToShow; i++) {
+  for (let i = 0; i < totalAthletes; i++) {
     const player = data.players[i];
     const itemY = cardListY + i * (playerCardH + playerGap);
     const itemW = photoW - 40;

@@ -1,12 +1,8 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  Calendar,
   Camera,
-  ChevronLeft,
-  ChevronRight,
   Crown,
   Handshake,
-  MapPin,
   Share2,
   Trophy,
 } from 'lucide-react';
@@ -187,17 +183,105 @@ export const SoccerJerseyIcon: React.FC<{
   );
 };
 
+/**
+ * Ramo de Louro Dourado em SVG (usado em par simétrico ladeando o título)
+ */
+const LaurelBranchIcon: React.FC<{
+  side: 'left' | 'right';
+  className?: string;
+}> = ({ side, className = 'w-10 h-16 sm:w-14 sm:h-22' }) => (
+  <svg
+    viewBox="0 0 76 128"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={`${className} shrink-0 drop-shadow-[0_0_8px_rgba(250,204,21,0.55)] ${
+      side === 'right' ? '-scale-x-100' : ''
+    }`}
+  >
+    <defs>
+      <linearGradient id={`laurelGold-${side}`} x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stopColor="#FEF08A" />
+        <stop offset="45%" stopColor="#FACC15" />
+        <stop offset="100%" stopColor="#CA8A04" />
+      </linearGradient>
+    </defs>
+    {/* Haste principal curvada */}
+    <path
+      d="M62 118 C28 104 14 76 18 42 C20 26 28 14 40 6"
+      stroke={`url(#laurelGold-${side})`}
+      strokeWidth="3"
+      strokeLinecap="round"
+    />
+    {/* Folha da ponta */}
+    <path d="M40 6 C46 1 54 1 56 4 C51 9 44 10 40 6 Z" fill={`url(#laurelGold-${side})`} />
+    {/* Pares de folhas externas e internas ao longo da curva */}
+    <path d="M31 15 C24 8 24 2 29 0 C34 5 35 11 31 15 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M33 17 C41 13 48 15 51 19 C44 22 37 21 33 17 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M23 29 C14 23 12 16 17 12 C23 17 26 23 23 29 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M25 32 C34 27 42 29 46 34 C38 38 30 37 25 32 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M18 45 C8 40 5 33 10 28 C16 32 20 39 18 45 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M20 48 C30 43 38 45 43 50 C35 54 26 53 20 48 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M17 63 C7 59 3 52 7 46 C14 50 18 56 17 63 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M20 65 C30 60 39 62 44 67 C36 71 27 71 20 65 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M21 80 C11 78 6 72 9 66 C16 68 21 74 21 80 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M24 81 C34 77 43 79 49 84 C40 88 31 87 24 81 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M30 96 C20 96 14 91 16 85 C23 86 29 90 30 96 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M34 97 C44 93 53 95 59 100 C50 104 41 103 34 97 Z" fill={`url(#laurelGold-${side})`} />
+
+    <path d="M44 109 C34 111 27 108 28 102 C35 102 41 104 44 109 Z" fill={`url(#laurelGold-${side})`} />
+    <path d="M47 110 C56 107 64 109 69 114 C61 117 53 116 47 110 Z" fill={`url(#laurelGold-${side})`} />
+  </svg>
+);
+
+/**
+ * Estrela Dourada 5 pontas para o pill Equipe Campeã
+ */
+const GoldStarIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5 sm:w-4 sm:h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={`${className} shrink-0 drop-shadow-[0_0_6px_rgba(250,204,21,0.75)]`}>
+    <path
+      d="M12 2L14.9 8.6L22 9.3L16.6 14L18.2 21L12 17.3L5.8 21L7.4 14L2 9.3L9.1 8.6L12 2Z"
+      fill="#FACC15"
+      stroke="#FEF08A"
+      strokeWidth="0.9"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+/**
+ * Mini ícone de calendário com topo vermelho e dia dinâmico da rodada
+ */
+const CalendarDayBadge: React.FC<{ day: string }> = ({ day }) => (
+  <span className="inline-flex flex-col items-center justify-between w-4 h-4 sm:w-[18px] sm:h-[18px] rounded-[3px] overflow-hidden bg-white shadow-sm shrink-0 border border-slate-300/80">
+    <span className="w-full h-[5px] sm:h-[6px] bg-red-600 flex items-center justify-around px-[2px]">
+      <span className="w-[2px] h-[2px] rounded-full bg-white/90" />
+      <span className="w-[2px] h-[2px] rounded-full bg-white/90" />
+    </span>
+    <span className="flex-1 flex items-center justify-center text-[8px] sm:text-[9px] font-black text-slate-900 leading-none tracking-tighter">
+      {day}
+    </span>
+  </span>
+);
+
 export const SuperCapasCard: React.FC<SuperCapasCardProps> = ({
   data,
   photoUrl,
   onPhotoUpload,
   onShare,
-  onToggleActive,
-  isCoachOrAdmin,
 }) => {
-  const [photoIndex, setPhotoIndex] = useState<number>(0);
-
-  const venueName = data.venueName || 'Arena Society Planalto - BA';
+  const matchDay = (() => {
+    const raw = (data.matchDate || '').trim();
+    const brMatch = raw.match(/^(\d{1,2})\//);
+    if (brMatch) return brMatch[1].padStart(2, '0');
+    const isoMatch = raw.match(/^\d{4}-\d{2}-(\d{1,2})/);
+    if (isoMatch) return isoMatch[1].padStart(2, '0');
+    return String(new Date().getDate()).padStart(2, '0');
+  })();
 
   return (
     <div className="w-full rounded-3xl border-2 border-blue-500/80 bg-gradient-to-b from-[#0a1435] via-[#07112c] to-[#040817] p-3.5 sm:p-5 text-white shadow-[0_0_25px_rgba(37,99,235,0.4)] relative overflow-hidden">
@@ -215,133 +299,84 @@ export const SuperCapasCard: React.FC<SuperCapasCardProps> = ({
       <div className="absolute -top-12 -left-12 h-44 w-44 rounded-full bg-blue-500/20 blur-3xl pointer-events-none" />
       <div className="absolute top-1/3 -right-12 h-44 w-44 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none" />
 
-      {/* 2. CABEÇALHO PRINCIPAL: Troféu 3D + "SUPER CAPAS DA SEMANA" À ESQUERDA */}
-      <div className="relative z-10 flex items-center justify-start gap-3 sm:gap-4 my-1.5">
-        <Trophy3DIcon className="w-14 h-14 sm:w-18 sm:h-18" />
+      {/* 2. CABEÇALHO CENTRALIZADO: Troféu 3D no topo + Feixe Ciano + Ramos de Louro + SUPER CAPAS DA SEMANA */}
+      <div className="relative z-10 flex flex-col items-center text-center pt-0.5 pb-1">
+        {/* Troféu centralizado no topo com feixe de luz horizontal azul-ciano */}
+        <div className="relative flex flex-col items-center justify-center mb-0.5">
+          <div className="pointer-events-none absolute -bottom-0.5 h-[3px] w-48 sm:w-72 rounded-full bg-gradient-to-r from-transparent via-cyan-300 to-transparent opacity-90 blur-[1px]" />
+          <div className="pointer-events-none absolute -bottom-1.5 h-3 w-36 sm:w-56 rounded-full bg-sky-400/40 blur-md" />
+          <Trophy3DIcon className="relative z-10 w-12 h-12 sm:w-16 sm:h-16" />
+        </div>
 
-        <div className="text-left">
-          <div className="text-2xl sm:text-4xl font-black italic tracking-tighter text-white drop-shadow-[0_4px_10px_rgba(0,0,0,0.8)] leading-none uppercase">
-            SUPER CAPAS
+        {/* Título flanqueado por ramos de louro dourados simétricos */}
+        <div className="flex items-center justify-center gap-1.5 sm:gap-3 w-full">
+          <LaurelBranchIcon side="left" className="w-9 h-14 sm:w-14 sm:h-20" />
+
+          <div className="flex flex-col items-center leading-none">
+            <div className="text-[23px] sm:text-[38px] font-black italic tracking-tight text-white drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] leading-[0.95] uppercase whitespace-nowrap">
+              SUPER CAPAS
+            </div>
+            <div className="text-[23px] sm:text-[38px] font-black italic tracking-tight bg-gradient-to-b from-yellow-200 via-yellow-400 to-amber-500 bg-clip-text text-transparent drop-shadow-[0_4px_12px_rgba(245,158,11,0.55)] leading-[0.98] uppercase mt-0.5 whitespace-nowrap">
+              DA SEMANA
+            </div>
           </div>
-          <div className="text-2xl sm:text-4xl font-black italic tracking-tighter bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 bg-clip-text text-transparent drop-shadow-[0_4px_12px_rgba(245,158,11,0.5)] leading-none uppercase mt-1">
-            DA SEMANA
-          </div>
+
+          <LaurelBranchIcon side="right" className="w-9 h-14 sm:w-14 sm:h-20" />
         </div>
       </div>
 
-      {/* 3. SUB-BADGES: Equipe Campeã e Semana Lado a Lado */}
-      <div className="relative z-10 grid grid-cols-2 gap-2 mt-2.5">
-        <div className="flex items-center justify-center gap-1.5 rounded-full bg-blue-950/85 border border-blue-400/70 px-2.5 py-1.5 text-[10px] sm:text-xs font-black uppercase text-amber-300 shadow-sm truncate">
-          <span className="shrink-0">⭐</span>
-          <span className="truncate">EQUIPE CAMPEÃ: {data.teamName}</span>
+      {/* 3. SUB-BADGES: Pills Neon Ciano Lado a Lado */}
+      <div className="relative z-10 grid grid-cols-2 gap-2 mt-2">
+        <div className="flex items-center justify-center gap-1.5 rounded-full bg-[#06112b]/90 border-[1.5px] border-sky-400/90 px-2.5 py-1.5 text-[9.5px] sm:text-xs font-black italic uppercase shadow-[0_0_12px_rgba(56,189,248,0.45),inset_0_0_10px_rgba(56,189,248,0.16)] truncate">
+          <GoldStarIcon />
+          <span className="truncate">
+            <span className="text-slate-100 font-bold">EQUIPE CAMPEÃ: </span>
+            <span className="text-yellow-400 font-black">{data.teamName}</span>
+          </span>
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 rounded-full bg-blue-950/85 border border-blue-400/70 px-2.5 py-1.5 text-[10px] sm:text-xs font-bold uppercase text-blue-100 shadow-sm truncate">
-          <Calendar className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+        <div className="flex items-center justify-center gap-1.5 rounded-full bg-[#06112b]/90 border-[1.5px] border-sky-400/90 px-2.5 py-1.5 text-[9.5px] sm:text-xs font-black italic uppercase text-white shadow-[0_0_12px_rgba(56,189,248,0.45),inset_0_0_10px_rgba(56,189,248,0.16)] truncate">
+          <CalendarDayBadge day={matchDay} />
           <span className="truncate">SEMANA DE {data.matchDate}</span>
         </div>
       </div>
 
-      {/* 4. FOTO EM MODO PAISAGEM COM MOLDURA DOURADA VIBRANTE */}
+      {/* 4. FOTO EM MODO PAISAGEM COM MOLDURA DOURADA VIBRANTE (SOMENTE A FOTO, SEM ELEMENTOS POR CIMA) */}
       <div className="relative z-10 mt-3.5 w-full aspect-[16/9] sm:aspect-[21/9] rounded-2xl overflow-hidden border-2 sm:border-[2.5px] border-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.55)] group">
         <img
           src={photoUrl}
           alt={`Equipe Campeã ${data.teamName}`}
           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
         />
+      </div>
 
-        {/* Selo no Canto Superior Esquerdo da Foto: TIME CAMPEÃO */}
-        <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-2 rounded-xl bg-blue-950/90 backdrop-blur-md border border-amber-400/80 px-2.5 py-1.5 shadow-lg">
-          <Crown className="h-4 w-4 text-amber-300 shrink-0" />
-          <div className="leading-none text-left">
-            <div className="text-[9px] font-black uppercase text-white tracking-wide">
-              {data.teamName}
-            </div>
-            <div className="text-[11px] font-black uppercase text-amber-300 tracking-wider mt-0.5">
-              CAMPEÃO
-            </div>
-          </div>
-        </div>
-
-        {/* Botões de Ação no Canto Superior Direito: Compartilhar + Trocar Foto + Ativar/Ocultar */}
-        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1 flex-wrap justify-end max-w-[65%]">
-          {isCoachOrAdmin && onToggleActive && (
-            <button
-              type="button"
-              onClick={onToggleActive}
-              className={`flex items-center gap-1 rounded-full backdrop-blur-md px-2 py-1 text-[9px] font-bold border transition active:scale-95 shadow-md cursor-pointer whitespace-nowrap ${
-                data.isActive !== false
-                  ? 'bg-emerald-950/85 text-emerald-300 border-emerald-500/60 hover:bg-emerald-900/90'
-                  : 'bg-amber-950/85 text-amber-300 border-amber-500/60 hover:bg-amber-900/90'
-              }`}
-              title={
-                data.isActive !== false
-                  ? 'Card ATIVO para todos os jogadores do time. Clique para ocultar.'
-                  : 'Card OCULTO para os jogadores. Clique para ativar.'
-              }
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                  data.isActive !== false ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
-                }`}
-              />
-              <span>{data.isActive !== false ? 'Ativo' : 'Oculto'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onShare}
-            className="flex items-center gap-1 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md px-2 py-1 text-[9px] font-bold text-white border border-white/20 cursor-pointer transition active:scale-95 shadow-md whitespace-nowrap"
-            title="Compartilhar Foto Oficial dos Super Capas"
+      {/* Ações externas à foto: Compartilhar (+ Trocar Foto apenas para treinador/admin) */}
+      <div className="relative z-10 mt-2.5 flex items-center justify-end gap-2 flex-wrap">
+        {onPhotoUpload && (
+          <label
+            className="inline-flex items-center gap-1.5 rounded-full bg-blue-950/90 hover:bg-blue-900/90 backdrop-blur-md px-3 py-1.5 text-[10px] sm:text-xs font-bold text-blue-100 border border-blue-400/50 cursor-pointer transition active:scale-95 shadow-sm whitespace-nowrap"
+            title="Renovar foto real da equipe campeã (Exclusivo do Treinador)"
           >
-            <Share2 className="h-3 w-3 text-amber-300 shrink-0" />
-            <span>Compartilhar</span>
-          </button>
-
-          {onPhotoUpload && (
-            <label
-              className="flex items-center gap-1 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-md px-2 py-1 text-[9px] font-bold text-white border border-white/20 cursor-pointer transition active:scale-95 shadow-md whitespace-nowrap"
-              title="Renovar foto real da equipe campeã (Exclusivo do Treinador)"
-            >
-              <Camera className="h-3 w-3 text-amber-300 shrink-0" />
-              <span>Foto</span>
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={onPhotoUpload}
-              />
-            </label>
-          )}
-        </div>
-
-        {/* Setas de Carrossel Laterais */}
-        <button
-          type="button"
-          onClick={() => setPhotoIndex((p) => Math.max(0, p - 1))}
-          className="absolute left-2 top-1/2 -translate-y-1/2 z-20 h-7 w-7 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white cursor-pointer transition active:scale-90"
-          aria-label="Foto anterior"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setPhotoIndex((p) => p + 1)}
-          className="absolute right-2 top-1/2 -translate-y-1/2 z-20 h-7 w-7 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-sm border border-white/20 flex items-center justify-center text-white cursor-pointer transition active:scale-90"
-          aria-label="Próxima foto"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-
-        {/* Localização sutil no Canto Inferior Direito da Foto */}
-        {venueName && (
-          <div className="absolute right-2.5 bottom-2.5 z-20 flex items-center gap-1 rounded-full bg-black/65 backdrop-blur-md px-2.5 py-1 border border-white/20 text-[9px] sm:text-[10px] font-bold text-blue-100 shadow-md">
-            <MapPin className="h-3 w-3 text-cyan-400 shrink-0" />
-            <span>{venueName}</span>
-          </div>
+            <Camera className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            <span>Trocar Foto</span>
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={onPhotoUpload}
+            />
+          </label>
         )}
+
+        <button
+          type="button"
+          onClick={onShare}
+          className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 px-3.5 py-1.5 text-[10px] sm:text-xs font-black uppercase tracking-wide text-blue-950 border border-yellow-200/80 cursor-pointer transition active:scale-95 shadow-[0_0_12px_rgba(250,204,21,0.4)] whitespace-nowrap"
+          title="Compartilhar Card Oficial dos Super Capas"
+        >
+          <Share2 className="h-3.5 w-3.5 shrink-0" />
+          <span>Compartilhar</span>
+        </button>
       </div>
 
       {/* 5. PAINEL DE MÉTRICAS EM 3 CARDS NEON AZUIS */}
