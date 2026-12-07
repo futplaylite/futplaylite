@@ -40,12 +40,13 @@ serve(async (req: Request) => {
     });
 
     const body = await req.json();
-    const { phone, birthDate, newPassword, confirmPassword } = body;
+    const { identifier, phone, birthDate, newPassword, confirmPassword } = body;
+    const rawIdentifier = String(identifier || phone || '').trim();
 
     // 1. Validações básicas de entrada
-    if (!phone || !birthDate || !newPassword) {
+    if (!rawIdentifier || !birthDate || !newPassword) {
       return new Response(
-        JSON.stringify({ error: 'DADOS_INVALIDOS: Telefone, data de nascimento e nova senha são obrigatórios.' }),
+        JSON.stringify({ error: 'DADOS_INVALIDOS: E-mail ou telefone, data de nascimento e nova senha são obrigatórios.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
@@ -64,13 +65,23 @@ serve(async (req: Request) => {
       );
     }
 
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length < 8) {
+    const isEmail = rawIdentifier.includes('@');
+    const cleanPhone = rawIdentifier.replace(/\D/g, '');
+    if (isEmail) {
+      if (!rawIdentifier.includes('.') || rawIdentifier.length < 5) {
+        return new Response(
+          JSON.stringify({ error: 'DADOS_INVALIDOS: E-mail inválido.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    } else if (cleanPhone.length < 8) {
       return new Response(
         JSON.stringify({ error: 'DADOS_INVALIDOS: Telefone inválido.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
+
+    const normalizedIdentifier = isEmail ? rawIdentifier.toLowerCase() : cleanPhone;
 
     // Identifica IP / Fingerprint de origem para rate limiting
     const clientIp =
@@ -83,7 +94,7 @@ serve(async (req: Request) => {
     const { data: result, error: rpcError } = await supabaseAdmin.rpc(
       'recover_account_password_with_birthdate',
       {
-        p_phone: cleanPhone,
+        p_identifier: normalizedIdentifier,
         p_birth_date: birthDate,
         p_new_password: newPassword.trim(),
         p_client_fingerprint: clientIp,
@@ -98,7 +109,7 @@ serve(async (req: Request) => {
         JSON.stringify({
           error: isRateLimit
             ? 'BLOQUEIO_TEMPORARIO: Número excessivo de tentativas. Tente novamente em alguns minutos.'
-            : 'DADOS_INVALIDOS: Telefone ou data de nascimento incorretos.',
+            : 'DADOS_INVALIDOS: E-mail/telefone ou data de nascimento incorretos.',
         }),
         { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );

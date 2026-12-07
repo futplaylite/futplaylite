@@ -1151,12 +1151,129 @@ export const supabaseService = {
   },
 
   /**
-   * Recupera a senha esquecida validando telefone e data de nascimento no backend.
+   * Consulta instantaneamente se um e-mail ou telefone existe no banco de dados.
+   * Retorna apenas flags booleanas sem expor dados pessoais.
+   */
+  async checkRecoveryIdentifierExists(identifier: string): Promise<{
+    checked: boolean;
+    exists: boolean;
+    hasSecurityBirthDate: boolean;
+    missingRpc?: boolean;
+    error?: string;
+  }> {
+    if (!isSupabaseConfigured() || !supabase) {
+      return { checked: false, exists: false, hasSecurityBirthDate: false };
+    }
+    const raw = identifier.trim();
+    const isEmail = raw.includes('@');
+    const digits = raw.replace(/\D/g, '');
+
+    if (isEmail) {
+      if (raw.length < 5 || !raw.includes('.')) {
+        return { checked: false, exists: false, hasSecurityBirthDate: false };
+      }
+    } else if (digits.length < 8) {
+      return { checked: false, exists: false, hasSecurityBirthDate: false };
+    }
+
+    const normalized = isEmail ? raw.toLowerCase() : digits;
+
+    try {
+      const { data, error } = await supabase.rpc('check_recovery_identifier_exists', {
+        p_identifier: normalized,
+      });
+
+      if (!error && data && typeof data === 'object') {
+        return {
+          checked: true,
+          exists: Boolean((data as any).exists),
+          hasSecurityBirthDate: Boolean((data as any).has_security_birthdate),
+        };
+      }
+
+      const isMissingRpc =
+        Boolean(error) &&
+        (error!.code === 'PGRST202' ||
+          error!.message.includes('Could not find the function') ||
+          error!.message.includes('404'));
+
+      if (isMissingRpc) {
+        // Fallback direto em public.users caso a migration 017 ainda não tenha sido aplicada
+        // e a tabela public.users permita leitura pública no ambiente atual.
+        let usersData: any[] | null = null;
+        let usersErr: any = null;
+
+        if (isEmail) {
+          const res = await supabase
+            .from('users')
+            .select('id')
+            .ilike('email', normalized)
+            .limit(1);
+          usersData = res.data;
+          usersErr = res.error;
+        } else {
+          const last8 = digits.slice(-8);
+          const res = await supabase
+            .from('users')
+            .select('id')
+            .or(
+              [
+                `email.ilike.${digits}@%`,
+                `whatsapp_number.eq.${digits}`,
+                `whatsapp_number.ilike.%${last8}`,
+              ].join(',')
+            )
+            .limit(1);
+          usersData = res.data;
+          usersErr = res.error;
+        }
+
+        if (!usersErr && Array.isArray(usersData)) {
+          return {
+            checked: true,
+            exists: usersData.length > 0,
+            hasSecurityBirthDate: usersData.length > 0,
+          };
+        }
+
+        return {
+          checked: false,
+          exists: false,
+          hasSecurityBirthDate: false,
+          missingRpc: true,
+          error:
+            'Aplique a migration 017 no Supabase.',
+        };
+      }
+
+      if (error) {
+        return {
+          checked: false,
+          exists: false,
+          hasSecurityBirthDate: false,
+          error: error.message,
+        };
+      }
+
+      return { checked: false, exists: false, hasSecurityBirthDate: false };
+    } catch (err) {
+      return {
+        checked: false,
+        exists: false,
+        hasSecurityBirthDate: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
+  /**
+   * Recupera a senha esquecida validando e-mail ou telefone e data de nascimento no backend.
    * Utiliza Edge Function com fallback para RPC protegida.
    * Aplica rate-limiting contra força bruta e mensagens genéricas para evitar enumeração.
    */
   async recoverPasswordWithBirthdate(params: {
-    phone: string;
+    identifier?: string;
+    phone?: string;
     birthDate: string;
     newPassword: string;
     clientFingerprint?: string;
@@ -1164,12 +1281,21 @@ export const supabaseService = {
     if (!isSupabaseConfigured() || !supabase) {
       return { success: false, error: 'Supabase não configurado.' };
     }
-    const cleanPhone = params.phone.replace(/\D/g, '');
+    const rawIdentifier = (params.identifier ?? params.phone ?? '').trim();
+    const isEmail = rawIdentifier.includes('@');
+    const cleanPhone = rawIdentifier.replace(/\D/g, '');
     const cleanDate = params.birthDate.trim();
     const cleanPass = params.newPassword.trim();
 
-    if (!cleanPhone || cleanPhone.length < 8) {
-      return { success: false, error: 'Informe um número de telefone válido.' };
+    if (!rawIdentifier) {
+      return { success: false, error: 'Informe o e-mail ou telefone cadastrado.' };
+    }
+    if (isEmail) {
+      if (!rawIdentifier.includes('.') || rawIdentifier.length < 5) {
+        return { success: false, error: 'Informe um endereço de e-mail válido.' };
+      }
+    } else if (cleanPhone.length < 8) {
+      return { success: false, error: 'Informe um e-mail válido ou telefone com DDD.' };
     }
     if (!cleanDate) {
       return { success: false, error: 'Informe sua data de nascimento.' };
@@ -1178,12 +1304,15 @@ export const supabaseService = {
       return { success: false, error: 'A nova senha deve ter no mínimo 6 caracteres.' };
     }
 
+    const normalizedIdentifier = isEmail ? rawIdentifier.toLowerCase() : cleanPhone;
+
     try {
       // 1. Tenta invocar Edge Function oficial 'recover-password'
       try {
         const { data: edgeData, error: edgeErr } = await supabase.functions.invoke('recover-password', {
           body: {
-            phone: cleanPhone,
+            identifier: normalizedIdentifier,
+            ...(isEmail ? {} : { phone: normalizedIdentifier }),
             birthDate: cleanDate,
             newPassword: cleanPass,
           },
@@ -1203,12 +1332,24 @@ export const supabaseService = {
         params.clientFingerprint ||
         (typeof window !== 'undefined' ? window.location.host : 'client-web');
 
-      const { data, error } = await supabase.rpc('recover_account_password_with_birthdate', {
-        p_phone: cleanPhone,
+      let { data, error } = await supabase.rpc('recover_account_password_with_birthdate', {
+        p_identifier: normalizedIdentifier,
         p_birth_date: cleanDate,
         p_new_password: cleanPass,
         p_client_fingerprint: fingerprint,
       });
+
+      // Retrocompatibilidade caso a migration 017 ainda não tenha sido aplicada e seja recuperação por telefone
+      if (error && !isEmail && (error.code === 'PGRST202' || error.message.includes('Could not find the function'))) {
+        const legacyRes = await supabase.rpc('recover_account_password_with_birthdate', {
+          p_phone: normalizedIdentifier,
+          p_birth_date: cleanDate,
+          p_new_password: cleanPass,
+          p_client_fingerprint: fingerprint,
+        });
+        data = legacyRes.data;
+        error = legacyRes.error;
+      }
 
       if (error) {
         if (error.message.includes('BLOQUEIO_TEMPORARIO')) {
@@ -1217,9 +1358,19 @@ export const supabaseService = {
             error: 'Número excessivo de tentativas incorretas. Tente novamente em alguns minutos.',
           };
         }
+        if (
+          error.code === 'PGRST202' ||
+          error.message.includes('Could not find the function') ||
+          error.message.includes('404')
+        ) {
+          return {
+            success: false,
+            error: 'Função de recuperação pendente no Supabase (aplique as migrations 012-017).',
+          };
+        }
         return {
           success: false,
-          error: 'Dados de identificação incorretos. Verifique o telefone e a data de nascimento.',
+          error: 'Dados de identificação incorretos. Verifique o e-mail/telefone e a data de nascimento.',
         };
       }
 

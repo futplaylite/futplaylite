@@ -38,16 +38,31 @@ export type { PeladaScheduleConfig };
 export const DEFAULT_SUPER_CAPAS_PHOTO =
   '/images/stadium-super-capas.jpg';
 
-function getNextSaturdayDateStr(): string {
+function getNextWeekdayDateStr(targetDayOfWeek: number): string {
   const d = new Date();
   d.setHours(12, 0, 0, 0);
-  const dayOfWeek = d.getDay(); // 0 = Dom ... 6 = Sáb
-  const daysUntilSat = (6 - dayOfWeek + 7) % 7;
-  d.setDate(d.getDate() + daysUntilSat);
+  const daysUntil = (targetDayOfWeek - d.getDay() + 7) % 7;
+  d.setDate(d.getDate() + daysUntil);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+function getNextSaturdayDateStr(): string {
+  return getNextWeekdayDateStr(6);
+}
+
+function getClosestPeladaDateStr(configDateStr?: string): string {
+  if (!configDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(configDateStr)) {
+    return getNextSaturdayDateStr();
+  }
+  const [py, pm, pd] = configDateStr.split('-').map(Number);
+  const parsed = new Date(py, pm - 1, pd, 12, 0, 0);
+  if (isNaN(parsed.getTime())) {
+    return getNextSaturdayDateStr();
+  }
+  return getNextWeekdayDateStr(parsed.getDay());
 }
 
 export const DEFAULT_PELADA_CONFIG: PeladaScheduleConfig = {
@@ -167,7 +182,9 @@ export function calculatePeladaCountdown(dateStr: string, timeStr: string) {
     }
 
     const totalSeconds = Math.max(0, Math.floor(diffMs / 1000));
-    const days = Math.floor(totalSeconds / 86400);
+    const targetMidnight = new Date(year, month - 1, day);
+    const nowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const days = Math.max(0, Math.round((targetMidnight.getTime() - nowMidnight.getTime()) / 86400000));
     const remainingHours = Math.floor((totalSeconds % 86400) / 3600);
     const remainingMinutes = Math.floor((totalSeconds % 3600) / 60);
 
@@ -750,7 +767,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Dia selecionado no carrossel (por padrão, o dia de hoje)
   const [selectedDayDate, setSelectedDayDate] = useState<string>(todayDateStr);
 
-  const isPeladaToday = peladaConfig.date === todayDateStr;
+  // Calcula sempre a próxima ocorrência mais próxima do dia configurado para o baba
+  const effectivePeladaDateStr = useMemo(
+    () => getClosestPeladaDateStr(peladaConfig.date),
+    [peladaConfig.date, todayDateStr]
+  );
+
+  const isPeladaToday = effectivePeladaDateStr === todayDateStr;
 
   // Mapeamento de Jogos Oficiais por data (YYYY-MM-DD) exclusivo do time do usuário
   const officialMatchesByDate = useMemo(() => {
@@ -1064,19 +1087,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [isPeladaToday, peladaConfig.time, timerTick]);
 
   const countdown = useMemo(
-    () => calculatePeladaCountdown(peladaConfig.date, peladaConfig.time),
-    [peladaConfig.date, peladaConfig.time, timerTick]
+    () => calculatePeladaCountdown(effectivePeladaDateStr, peladaConfig.time),
+    [effectivePeladaDateStr, peladaConfig.time, timerTick]
   );
 
   const formattedMatchDate = useMemo(
-    () => formatPeladaDateExtended(peladaConfig.date),
-    [peladaConfig.date]
+    () => formatPeladaDateExtended(effectivePeladaDateStr),
+    [effectivePeladaDateStr]
   );
 
   // Data formatada do jogo/pelada mais próximo para exibição no card
   const nextGameFormattedDate = useMemo(() => {
     try {
-      const [year, month, day] = peladaConfig.date.split('-').map(Number);
+      const [year, month, day] = effectivePeladaDateStr.split('-').map(Number);
       const d = new Date(year, month - 1, day, 12, 0, 0);
       const weekdayShort = d
         .toLocaleDateString('pt-BR', { weekday: 'short' })
@@ -1086,9 +1109,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const mm = String(month).padStart(2, '0');
       return `${dd}/${mm} (${weekdayShort})`;
     } catch {
-      return peladaConfig.date;
+      return effectivePeladaDateStr;
     }
-  }, [peladaConfig.date]);
+  }, [effectivePeladaDateStr]);
 
 
 
@@ -1573,31 +1596,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
 
           {/* Painel de Métricas Oficiais da Liga */}
-          <div className="mt-2.5 grid grid-cols-3 gap-1.5 rounded-xl bg-white/10 border border-white/15 p-2 text-center font-mono">
-            <div>
-              <div className="text-[9px] text-blue-200 uppercase tracking-wider font-sans">
+          <div className="mt-2 grid grid-cols-3 divide-x divide-white/10 rounded-xl bg-white/10 border border-white/15 px-1.5 py-1.5 text-center font-mono">
+            <div className="px-1">
+              <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
                 Gols (Média)
               </div>
-              <div className="text-sm font-black text-white mt-0.5">
+              <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
                 {myGoals}{' '}
-                <span className="text-[10px] font-bold text-blue-200">
+                <span className="text-[9px] sm:text-[10px] font-bold text-blue-200">
                   ({myGoalsAvg})
                 </span>
               </div>
             </div>
-            <div>
-              <div className="text-[9px] text-blue-200 uppercase tracking-wider font-sans">
+            <div className="px-1">
+              <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
                 Presenças
               </div>
-              <div className="text-sm font-black text-white mt-0.5">
+              <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
                 {myPresences}J
               </div>
             </div>
-            <div>
-              <div className="text-[9px] text-blue-200 uppercase tracking-wider font-sans">
+            <div className="px-1">
+              <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
                 {activeProfile.position === 'goleiro' ? 'Capas GK' : 'Super Capas'}
               </div>
-              <div className="text-sm font-black text-white mt-0.5">
+              <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
                 {activeProfile.position === 'goleiro'
                   ? myGoalkeeperCapas
                   : `${mySuperCapas} (${myCapaPct}%)`}
@@ -1606,15 +1629,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* Disciplina: Amarelos, Azuis e Vermelhos */}
-          <div className="mt-2 flex items-center justify-center gap-1.5 text-[10px] font-mono flex-wrap">
-            <span className="rounded bg-amber-400/20 border border-amber-300/30 px-2 py-0.5 font-bold text-amber-100">
-              🟨 {myYellowCards} Amarelos
+          <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono">
+            <span className="flex items-center justify-center gap-1 rounded-lg bg-amber-400/20 border border-amber-300/30 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-amber-100 whitespace-nowrap">
+              <span>🟨</span>
+              <span>{myYellowCards} Amarelos</span>
             </span>
-            <span className="rounded bg-blue-400/20 border border-blue-300/30 px-2 py-0.5 font-bold text-white">
-              🟦 {myBlueCards} Azuis
+            <span className="flex items-center justify-center gap-1 rounded-lg bg-blue-400/20 border border-blue-300/30 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-white whitespace-nowrap">
+              <span>🟦</span>
+              <span>{myBlueCards} Azuis</span>
             </span>
-            <span className="rounded bg-red-500/20 border border-red-400/30 px-2 py-0.5 font-bold text-red-200">
-              🟥 {myRedCards} Vermelhos
+            <span className="flex items-center justify-center gap-1 rounded-lg bg-red-500/20 border border-red-400/30 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-red-200 whitespace-nowrap">
+              <span>🟥</span>
+              <span>{myRedCards} Vermelhos</span>
             </span>
           </div>
         </div>
@@ -1651,7 +1677,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setEditDate(peladaConfig.date);
+                setEditDate(effectivePeladaDateStr);
                 setEditTime(peladaConfig.time);
                 setEditVenue(peladaConfig.venueName);
                 setShowEditScheduleModal(true);

@@ -111,6 +111,27 @@ function formatIdentifierInput(raw: string): string {
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
+type IdentifierCheckStatus = 'idle' | 'checking' | 'found' | 'found_no_birthdate' | 'not_found' | 'error';
+
+function isLookupEligibleIdentifier(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('@')) {
+    const [localPart, domainPart] = trimmed.split('@');
+    return Boolean(
+      localPart &&
+        domainPart &&
+        domainPart.includes('.') &&
+        !domainPart.endsWith('.') &&
+        trimmed.length >= 5
+    );
+  }
+  if (/[a-zA-Z]/.test(trimmed)) {
+    return false;
+  }
+  return trimmed.replace(/\D/g, '').length >= 8;
+}
+
 export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   onAuthenticated,
 }) => {
@@ -134,13 +155,15 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   const [loginError, setLoginError] = useState<string>('');
 
   // Estados de Recuperação de Senha Esquecida
-  const [recoveryPhone, setRecoveryPhone] = useState<string>('');
+  const [recoveryIdentifier, setRecoveryIdentifier] = useState<string>('');
   const [recoveryBirthDate, setRecoveryBirthDate] = useState<string>('');
   const [recoveryNewPassword, setRecoveryNewPassword] = useState<string>('');
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState<string>('');
   const [showRecoveryNewPass, setShowRecoveryNewPass] = useState<boolean>(false);
   const [recoverySuccessMsg, setRecoverySuccessMsg] = useState<string>('');
   const [isRecovering, setIsRecovering] = useState<boolean>(false);
+  const [identifierCheckStatus, setIdentifierCheckStatus] = useState<IdentifierCheckStatus>('idle');
+  const [identifierCheckError, setIdentifierCheckError] = useState<string>('');
 
   // Estados de Redefinição Obrigatória de Senha (Etapa 5 / Supabase Auth)
   const [mustResetPassword, setMustResetPassword] = useState<boolean>(false);
@@ -494,6 +517,127 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     }
   }, [loginError]);
 
+  useEffect(() => {
+    if (mode !== 'login' && mode !== 'forgot_password') {
+      setIdentifierCheckStatus('idle');
+      setIdentifierCheckError('');
+      return;
+    }
+
+    const activeValue = mode === 'login' ? loginIdentifier : recoveryIdentifier;
+    if (!isLookupEligibleIdentifier(activeValue)) {
+      setIdentifierCheckStatus('idle');
+      setIdentifierCheckError('');
+      return;
+    }
+
+    let cancelled = false;
+    setIdentifierCheckStatus('checking');
+    setIdentifierCheckError('');
+
+    const timer = window.setTimeout(async () => {
+      try {
+        if (isSupabaseConfigured()) {
+          const res = await supabaseService.checkRecoveryIdentifierExists(activeValue);
+          if (cancelled) return;
+          if (!res.checked) {
+            setIdentifierCheckStatus('error');
+            setIdentifierCheckError(
+              res.error || 'Não foi possível consultar o banco de dados no momento.'
+            );
+            return;
+          }
+          if (!res.exists) {
+            setIdentifierCheckStatus('not_found');
+            return;
+          }
+          setIdentifierCheckStatus(res.hasSecurityBirthDate ? 'found' : 'found_no_birthdate');
+          return;
+        }
+
+        const localMatch = findUserByIdentifier(activeValue);
+        if (!cancelled) {
+          setIdentifierCheckStatus(localMatch ? 'found' : 'not_found');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setIdentifierCheckStatus('error');
+          setIdentifierCheckError(
+            err instanceof Error ? err.message : 'Erro ao consultar o banco de dados.'
+          );
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, loginIdentifier, recoveryIdentifier]);
+
+  const getIdentifierInputStyle = () => {
+    if (identifierCheckStatus === 'found' || (mode === 'login' && identifierCheckStatus === 'found_no_birthdate')) {
+      return 'border-emerald-400 bg-emerald-50/30';
+    }
+    if (identifierCheckStatus === 'not_found') {
+      return 'border-rose-400 bg-rose-50/30';
+    }
+    if (identifierCheckStatus === 'error') {
+      return 'border-amber-400 bg-amber-50/30';
+    }
+    return 'border-slate-200 bg-slate-50';
+  };
+
+  const renderIdentifierFeedback = (context: 'login' | 'recovery') => {
+    if (identifierCheckStatus === 'idle') return null;
+
+    if (identifierCheckStatus === 'checking') {
+      return (
+        <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 shrink-0" />
+          <span>Consultando...</span>
+        </p>
+      );
+    }
+
+    if (
+      identifierCheckStatus === 'found' ||
+      (context === 'login' && identifierCheckStatus === 'found_no_birthdate')
+    ) {
+      return (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700">
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+          <span>Conta encontrada.</span>
+        </div>
+      );
+    }
+
+    if (identifierCheckStatus === 'found_no_birthdate') {
+      return (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+          <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+          <span>Conta sem data de nascimento cadastrada.</span>
+        </div>
+      );
+    }
+
+    if (identifierCheckStatus === 'error') {
+      return (
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800">
+          <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+          <span>{identifierCheckError || 'Erro ao consultar o banco.'}</span>
+        </div>
+      );
+    }
+
+    return (
+      <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700">
+        <AlertCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+        <span>Cadastro não encontrado.</span>
+      </div>
+    );
+  };
+
   /**
    * Localiza usuário existente comparando por e-mail ou por dígitos de telefone/WhatsApp
    */
@@ -592,9 +736,16 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     setLoginError('');
     setRecoverySuccessMsg('');
 
-    const cleanPhone = recoveryPhone.replace(/\D/g, '');
-    if (!cleanPhone || cleanPhone.length < 8) {
-      setLoginError('Informe o número de telefone celular cadastrado com DDD.');
+    const trimmedIdentifier = recoveryIdentifier.trim();
+    const isEmail = trimmedIdentifier.includes('@');
+    const cleanPhone = trimmedIdentifier.replace(/\D/g, '');
+
+    if (!isEmail && cleanPhone.length < 8) {
+      setLoginError('Informe o e-mail ou telefone celular cadastrado com DDD.');
+      return;
+    }
+    if (isEmail && (!trimmedIdentifier.includes('.') || trimmedIdentifier.length < 5)) {
+      setLoginError('Informe um endereço de e-mail válido.');
       return;
     }
 
@@ -616,7 +767,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     setIsRecovering(true);
     try {
       const res = await supabaseService.recoverPasswordWithBirthdate({
-        phone: cleanPhone,
+        identifier: isEmail ? trimmedIdentifier.toLowerCase() : cleanPhone,
         birthDate: recoveryBirthDate,
         newPassword: recoveryNewPassword,
       });
@@ -629,7 +780,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
 
       setRecoverySuccessMsg('Senha redefinida com sucesso! Você já pode fazer login com a nova senha.');
       setMode('login');
-      setLoginIdentifier(recoveryPhone);
+      setLoginIdentifier(trimmedIdentifier);
       setLoginPassword('');
       setRecoveryNewPassword('');
       setRecoveryConfirmPassword('');
@@ -1300,9 +1451,10 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     value={loginIdentifier}
                     onChange={(e) => setLoginIdentifier(formatIdentifierInput(e.target.value))}
                     placeholder="E-mail, (77) 99999-8888 ou Apelido"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none transition"
+                    className={`w-full rounded-xl border pl-10 pr-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none transition ${getIdentifierInputStyle()}`}
                   />
                 </div>
+                {renderIdentifierFeedback('login')}
               </div>
 
               <div>
@@ -1340,8 +1492,15 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     setMode('forgot_password');
                     setLoginError('');
                     setRecoverySuccessMsg('');
-                    const clean = loginIdentifier.replace(/\D/g, '');
-                    setRecoveryPhone(clean.length >= 8 ? formatIdentifierInput(clean) : '');
+                    const trimmedLogin = loginIdentifier.trim();
+                    const clean = trimmedLogin.replace(/\D/g, '');
+                    if (trimmedLogin.includes('@')) {
+                      setRecoveryIdentifier(trimmedLogin);
+                    } else if (clean.length >= 8 && !/[a-zA-Z]/.test(trimmedLogin)) {
+                      setRecoveryIdentifier(formatIdentifierInput(clean));
+                    } else {
+                      setRecoveryIdentifier('');
+                    }
                   }}
                   className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
                 >
@@ -1392,7 +1551,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
               <div className="text-center pb-1">
                 <h3 className="text-sm font-bold text-slate-800">Recuperação de Acesso</h3>
                 <p className="text-[11px] text-slate-500">
-                  Informe o telefone e a data de nascimento cadastrados para criar uma nova senha.
+                  Informe o e-mail ou telefone e a data de nascimento cadastrados para criar uma nova senha.
                 </p>
               </div>
 
@@ -1405,19 +1564,24 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Telefone Cadastrado (com DDD)
+                  E-mail ou Telefone Cadastrado
                 </label>
                 <div className="relative">
-                  <Phone className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  {recoveryIdentifier && !recoveryIdentifier.includes('@') && !/[a-zA-Z]/.test(recoveryIdentifier) && recoveryIdentifier.replace(/\D/g, '').length > 0 ? (
+                    <Phone className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-blue-600" />
+                  ) : (
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  )}
                   <input
                     type="text"
                     required
-                    value={recoveryPhone}
-                    onChange={(e) => setRecoveryPhone(formatIdentifierInput(e.target.value))}
-                    placeholder="(77) 99999-8888"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none transition"
+                    value={recoveryIdentifier}
+                    onChange={(e) => setRecoveryIdentifier(formatIdentifierInput(e.target.value))}
+                    placeholder="E-mail ou (77) 99999-8888"
+                    className={`w-full rounded-xl border pl-10 pr-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none transition ${getIdentifierInputStyle()}`}
                   />
                 </div>
+                {renderIdentifierFeedback('recovery')}
               </div>
 
               <div>

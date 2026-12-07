@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Award,
+  Calendar,
   Camera,
   Check,
   Edit2,
@@ -31,6 +32,35 @@ import {
 interface AthleteProfileAndCardViewProps {
   initialPlayerId?: string;
   onBack?: () => void;
+}
+
+type SumulaPointHistoryItem = {
+  id: string;
+  matchDate: string;
+  lastUpdated: string;
+  teamName?: string;
+  goals: number;
+  isSuperCapa: boolean;
+  yellowCards: number;
+  blueCards: number;
+  redCards: number;
+  points: number;
+};
+
+function formatSumulaDateLabel(matchDate?: string, lastUpdated?: string): string {
+  const raw = (matchDate || '').trim();
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  if (raw) return raw;
+  if (lastUpdated) {
+    const parsed = new Date(lastUpdated);
+    if (!isNaN(parsed.getTime())) {
+      return parsed.toLocaleDateString('pt-BR');
+    }
+  }
+  return 'Súmula Oficial';
 }
 
 function resizeImageToDataUrl(file: File): Promise<string> {
@@ -137,7 +167,46 @@ export const AthleteProfileAndCardView: React.FC<
   const [showNewPass, setShowNewPass] = useState<boolean>(false);
   const [editError, setEditError] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [registeredBirthDate, setRegisteredBirthDate] = useState<string | null>(null);
+  const [isLoadingBirthDate, setIsLoadingBirthDate] = useState<boolean>(false);
+  const [editBirthDate, setEditBirthDate] = useState<string>('');
+  const [showAvatarMenu, setShowAvatarMenu] = useState<boolean>(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const avatarMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showAvatarMenu) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (avatarMenuRef.current && !avatarMenuRef.current.contains(event.target as Node)) {
+        setShowAvatarMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showAvatarMenu]);
+
+  useEffect(() => {
+    if (activeSubTab !== 'edit_self' || !isOwnProfile || !isSupabaseConfigured()) {
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingBirthDate(true);
+    supabaseService
+      .getMyBirthDate()
+      .then((dateStr) => {
+        if (!cancelled) {
+          setRegisteredBirthDate(dateStr);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingBirthDate(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSubTab, isOwnProfile, currentUser?.id]);
 
   useEffect(() => {
     if (isOwnProfile && currentPlayerProfile) {
@@ -201,7 +270,7 @@ export const AthleteProfileAndCardView: React.FC<
     return () => window.removeEventListener('futplay_sumulas_changed', onSumulasChanged);
   }, []);
 
-  // Consolida também com súmulas finalizadas para garantir que o card sempre reflita a súmula homologada
+  // Consolida também com súmulas finalizadas para garantir que o card e o histórico sempre reflitam a súmula homologada
   const sumulaAgg = useMemo(() => {
     const res = {
       hasFinalizedSumulas: false,
@@ -211,6 +280,7 @@ export const AthleteProfileAndCardView: React.FC<
       yellowCards: 0,
       blueCards: 0,
       redCards: 0,
+      history: [] as SumulaPointHistoryItem[],
     };
     try {
       const pKey = targetProfile.displayName.trim().toLowerCase();
@@ -228,25 +298,32 @@ export const AthleteProfileAndCardView: React.FC<
           (a) => a.confirmed && (a.playerName || '').trim().toLowerCase() === pKey
         );
         let inLineup = false;
+        let roundGoals = 0;
         Object.values(s.teamLineups || {}).forEach((lineup) => {
           (lineup || []).forEach((item) => {
             if ((item.player || '').trim().toLowerCase() === pKey) {
               inLineup = true;
-              res.goals += Number(item.goals) || 0;
+              roundGoals += Number(item.goals) || 0;
             }
           });
         });
-        if (arrived || inLineup) res.matchesPlayed += 1;
+        const participated = arrived || inLineup;
+        if (participated) res.matchesPlayed += 1;
+        res.goals += roundGoals;
 
-        res.yellowCards += (s.yellowCards || []).filter(
+        const roundYellow = (s.yellowCards || []).filter(
           (n) => (n || '').trim().toLowerCase() === pKey
         ).length;
-        res.blueCards += (s.blueCards || []).filter(
+        const roundBlue = (s.blueCards || []).filter(
           (n) => (n || '').trim().toLowerCase() === pKey
         ).length;
-        res.redCards += (s.redCards || []).filter(
+        const roundRed = (s.redCards || []).filter(
           (n) => (n || '').trim().toLowerCase() === pKey
         ).length;
+
+        res.yellowCards += roundYellow;
+        res.blueCards += roundBlue;
+        res.redCards += roundRed;
 
         let champTeam = '';
         let maxW = -1;
@@ -266,15 +343,36 @@ export const AthleteProfileAndCardView: React.FC<
             champTeam = row.teamName;
           }
         });
-        if (
+        const roundSuperCapa = Boolean(
           champTeam &&
-          (s.teamLineups?.[champTeam] || []).some(
-            (p) => (p.player || '').trim().toLowerCase() === pKey
-          )
-        ) {
+            (s.teamLineups?.[champTeam] || []).some(
+              (p) => (p.player || '').trim().toLowerCase() === pKey
+            )
+        );
+        if (roundSuperCapa) {
           res.superCapas += 1;
         }
+
+        if (participated || roundGoals > 0 || roundYellow > 0 || roundBlue > 0 || roundRed > 0) {
+          const roundPoints = roundSuperCapa ? 3 : participated ? 1 : 0;
+          res.history.push({
+            id: s.id,
+            matchDate: s.matchDate || '',
+            lastUpdated: s.lastUpdated || '',
+            teamName: s.teamName,
+            goals: roundGoals,
+            isSuperCapa: roundSuperCapa,
+            yellowCards: roundYellow,
+            blueCards: roundBlue,
+            redCards: roundRed,
+            points: roundPoints,
+          });
+        }
       }
+
+      res.history.sort((a, b) =>
+        (b.matchDate || b.lastUpdated || '').localeCompare(a.matchDate || a.lastUpdated || '')
+      );
     } catch {}
     return res;
   }, [targetProfile.displayName, targetProfile.teamName, seasonEntries, sumulasVersion]);
@@ -441,6 +539,37 @@ export const AthleteProfileAndCardView: React.FC<
       }
     }
 
+    // 2.5. Registro de data de nascimento para recuperação (apenas se ainda não cadastrada)
+    if (!registeredBirthDate && editBirthDate.trim()) {
+      const birthDateStr = editBirthDate.trim();
+      const birthDateObj = new Date(`${birthDateStr}T00:00:00`);
+      const today = new Date();
+      let age = today.getFullYear() - birthDateObj.getFullYear();
+      const m = today.getMonth() - birthDateObj.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDateObj.getDate())) {
+        age--;
+      }
+      if (isNaN(birthDateObj.getTime()) || birthDateObj >= today || age < 5 || age > 120) {
+        setEditError('Data de nascimento inválida (idade deve estar entre 5 e 120 anos).');
+        return;
+      }
+
+      if (isSupabaseConfigured()) {
+        setIsSaving(true);
+        const birthRes = await supabaseService.setUserBirthDate(
+          birthDateStr,
+          currentUser.whatsappNumber
+        );
+        if (!birthRes.success) {
+          setIsSaving(false);
+          setEditError(birthRes.error || 'Não foi possível salvar a data de nascimento.');
+          return;
+        }
+        setRegisteredBirthDate(birthDateStr);
+        setEditBirthDate('');
+      }
+    }
+
     // 3. Salva os dados do perfil (apelido, bairro, posição, pé dominante, foto, visibilidade)
     setIsSaving(true);
     const ok = updateOwnProfile({
@@ -488,23 +617,29 @@ export const AthleteProfileAndCardView: React.FC<
           )}
 
           {/* 1. Foto de Perfil */}
-          <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+          <div ref={avatarMenuRef} className="relative flex flex-col items-center justify-center py-1">
             <div className="relative group shrink-0">
               {editAvatarUrl ? (
                 <img
                   src={editAvatarUrl}
                   alt={editName}
-                  className="h-16 w-16 rounded-full object-cover border-2 border-blue-600 shadow-xs"
+                  className="h-20 w-20 rounded-full object-cover border-2 border-blue-600 shadow-xs"
                 />
               ) : (
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-blue-600 text-white font-extrabold text-lg shadow-xs">
+                <div className="flex h-20 w-20 items-center justify-center rounded-full bg-blue-600 text-white font-extrabold text-xl shadow-xs">
                   {editName.slice(0, 2).toUpperCase() || 'FP'}
                 </div>
               )}
               <button
                 type="button"
-                onClick={() => avatarInputRef.current?.click()}
-                title="Trocar Foto"
+                onClick={() => {
+                  if (editAvatarUrl) {
+                    setShowAvatarMenu((prev) => !prev);
+                  } else {
+                    avatarInputRef.current?.click();
+                  }
+                }}
+                title={editAvatarUrl ? 'Opções da foto' : 'Escolher foto'}
                 className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40 text-white opacity-0 group-hover:opacity-100 transition cursor-pointer"
               >
                 <Camera className="h-5 w-5" />
@@ -516,36 +651,38 @@ export const AthleteProfileAndCardView: React.FC<
               ref={avatarInputRef}
               accept="image/*"
               className="hidden"
-              onChange={handleAvatarFile}
+              onChange={(e) => {
+                setShowAvatarMenu(false);
+                handleAvatarFile(e);
+              }}
             />
 
-            <div className="min-w-0 flex-1 space-y-1">
-              <span className="block text-xs font-bold text-slate-800">
-                Foto de Perfil
-              </span>
-              <p className="text-[10px] text-slate-500">
-                PNG ou JPG. Aparece no seu cartão digital e nas súmulas.
-              </p>
-              <div className="flex items-center gap-1.5 pt-0.5">
+            {showAvatarMenu && editAvatarUrl && (
+              <div className="mt-2 w-40 rounded-xl border border-slate-200 bg-white p-1 shadow-lg z-20 flex flex-col">
                 <button
                   type="button"
-                  onClick={() => avatarInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-[11px] transition shadow-2xs cursor-pointer"
+                  onClick={() => {
+                    setShowAvatarMenu(false);
+                    avatarInputRef.current?.click();
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition cursor-pointer text-left"
                 >
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>Escolher Foto</span>
+                  <Camera className="h-3.5 w-3.5 shrink-0" />
+                  <span>Trocar foto</span>
                 </button>
-                {editAvatarUrl && (
-                  <button
-                    type="button"
-                    onClick={() => setEditAvatarUrl(undefined)}
-                    className="px-2 py-1 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 text-[10px] font-medium transition cursor-pointer"
-                  >
-                    Remover
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAvatarMenu(false);
+                    setEditAvatarUrl(undefined);
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition cursor-pointer text-left"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>Remover foto</span>
+                </button>
               </div>
-            </div>
+            )}
           </div>
 
           {/* 2. Dados Esportivos */}
@@ -567,6 +704,34 @@ export const AthleteProfileAndCardView: React.FC<
                 Nome oficial exibido no cartão, escalações e súmulas.
               </span>
             </div>
+
+            {/* Data de Nascimento (exibe input se ainda não cadastrada) */}
+            {isSupabaseConfigured() && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Data de Nascimento
+                </label>
+                {isLoadingBirthDate ? (
+                  <p className="text-[11px] text-slate-400 py-1">Verificando...</p>
+                ) : registeredBirthDate ? (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
+                    <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    <span>Data de nascimento cadastrada.</span>
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <Calendar className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                    <input
+                      type="date"
+                      value={editBirthDate}
+                      max={new Date().toISOString().split('T')[0]}
+                      onChange={(e) => setEditBirthDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-600 focus:bg-white transition"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Bairro */}
             <div>
@@ -939,23 +1104,31 @@ export const AthleteProfileAndCardView: React.FC<
               )}
 
               {/* Métricas Oficiais da Planilha no Cartão */}
-              <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-white/10 border border-white/15 p-2.5 text-center font-mono">
-                <div>
-                  <div className="text-[10px] text-blue-200 uppercase">Gols (Média)</div>
-                  <div className="text-sm font-extrabold text-white">
+              <div className="mt-2 grid grid-cols-3 divide-x divide-white/10 rounded-xl bg-white/10 border border-white/15 px-1.5 py-1.5 text-center font-mono">
+                <div className="px-1">
+                  <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
+                    Gols (Média)
+                  </div>
+                  <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
                     {targetEntry.goals}{' '}
-                    <span className="text-[10px] font-bold text-blue-200">({goalsAvgVal})</span>
+                    <span className="text-[9px] sm:text-[10px] font-bold text-blue-200">
+                      ({goalsAvgVal})
+                    </span>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[10px] text-blue-200 uppercase">Presenças</div>
-                  <div className="text-sm font-extrabold text-white">{targetEntry.matchesPlayed}J</div>
+                <div className="px-1">
+                  <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
+                    Presenças
+                  </div>
+                  <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
+                    {targetEntry.matchesPlayed}J
+                  </div>
                 </div>
-                <div>
-                  <div className="text-[10px] text-blue-200 uppercase">
+                <div className="px-1">
+                  <div className="text-[8px] sm:text-[9px] text-blue-200 uppercase tracking-tight font-sans whitespace-nowrap">
                     {targetProfile.position === 'goleiro' ? 'Capas GK' : 'Super Capas'}
                   </div>
-                  <div className="text-sm font-extrabold text-white">
+                  <div className="text-xs sm:text-sm font-extrabold text-white mt-0.5 whitespace-nowrap">
                     {targetProfile.position === 'goleiro'
                       ? gkCapasVal
                       : `${superCapasVal} (${capaEfficiencyVal}%)`}
@@ -964,27 +1137,20 @@ export const AthleteProfileAndCardView: React.FC<
               </div>
 
               {/* Cartões Disciplinares */}
-              <div className="mt-2.5 flex items-center justify-center gap-1.5 text-xs font-mono flex-wrap">
-                <span className="rounded-lg bg-amber-400/20 border border-amber-300/40 px-2 py-0.5 text-[11px] font-bold text-amber-100">
-                  🟨 Amarelos: {yellowCardsVal}
+              <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono">
+                <span className="flex items-center justify-center gap-1 rounded-lg bg-amber-400/20 border border-amber-300/40 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-amber-100 whitespace-nowrap">
+                  <span>🟨</span>
+                  <span>{yellowCardsVal} Amarelos</span>
                 </span>
-                <span className="rounded-lg bg-blue-400/25 border border-blue-200/40 px-2 py-0.5 text-[11px] font-bold text-white">
-                  🟦 Azul: {blueCardsVal}
+                <span className="flex items-center justify-center gap-1 rounded-lg bg-blue-400/25 border border-blue-200/40 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-white whitespace-nowrap">
+                  <span>🟦</span>
+                  <span>{blueCardsVal} Azuis</span>
                 </span>
-                <span className="rounded-lg bg-red-500/25 border border-red-300/40 px-2 py-0.5 text-[11px] font-bold text-red-200">
-                  🟥 Vermelho: {redCardsVal}
+                <span className="flex items-center justify-center gap-1 rounded-lg bg-red-500/25 border border-red-300/40 px-1 py-1 text-[9px] sm:text-[10px] font-bold text-red-200 whitespace-nowrap">
+                  <span>🟥</span>
+                  <span>{redCardsVal} Vermelhos</span>
                 </span>
               </div>
-
-              {/* Botão Compartilhar Imagem 9:16 */}
-              <button
-                type="button"
-                onClick={() => setShowShareModal(true)}
-                className="mt-3.5 w-full flex items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-extrabold text-blue-900 shadow-sm active:scale-[0.99] transition hover:bg-blue-50 cursor-pointer"
-              >
-                <Share2 className="h-4 w-4 text-blue-600" />
-                <span>Compartilhar Cartão Oficial (Imagem 9:16)</span>
-              </button>
             </div>
           </div>
 
@@ -1000,10 +1166,57 @@ export const AthleteProfileAndCardView: React.FC<
             </div>
           ) : (
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
-              <h3 className="text-xs font-bold text-slate-900">
-                Histórico de Pontos Recebidos
-              </h3>
-              {myPointTx.length === 0 ? (
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900">
+                  Histórico de Pontos Recebidos
+                </h3>
+                {sumulaAgg.history.length > 0 && (
+                  <span className="text-[10px] font-bold text-slate-500">
+                    {sumulaAgg.history.length}{' '}
+                    {sumulaAgg.history.length === 1 ? 'súmula' : 'súmulas'}
+                  </span>
+                )}
+              </div>
+              {sumulaAgg.history.length > 0 ? (
+                <div className="divide-y divide-slate-100">
+                  {sumulaAgg.history.map((item) => (
+                    <div
+                      key={item.id}
+                      className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-800 block truncate">
+                          Súmula · {formatSumulaDateLabel(item.matchDate, item.lastUpdated)}
+                        </span>
+                        <span className="block text-[11px] text-slate-500 truncate">
+                          {item.isSuperCapa
+                            ? targetProfile.position === 'goleiro'
+                              ? '🧤 Capa GK'
+                              : '🏆 Super Capa'
+                            : 'Presença'}
+                          {item.yellowCards > 0 ? ` · 🟨${item.yellowCards}` : ''}
+                          {item.blueCards > 0 ? ` · 🟦${item.blueCards}` : ''}
+                          {item.redCards > 0 ? ` · 🟥${item.redCards}` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                        <span className="rounded-lg bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          ⚽ {item.goals} {item.goals === 1 ? 'gol' : 'gols'}
+                        </span>
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-extrabold border ${
+                            item.isSuperCapa
+                              ? 'bg-amber-50 border-amber-200 text-amber-700'
+                              : 'bg-blue-50 border-blue-200 text-blue-700'
+                          }`}
+                        >
+                          +{item.points} {item.points === 1 ? 'pt' : 'pts'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : myPointTx.length === 0 ? (
                 <p className="text-xs text-slate-400">
                   Nenhuma partida processada neste período.
                 </p>
