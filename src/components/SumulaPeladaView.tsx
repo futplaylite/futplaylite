@@ -906,7 +906,7 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     if (!canEdit) return;
     const colKey = `col_${mIdx}`;
     const colTimer = sumula.gridTimers?.[colKey];
-    const colMatches = sumula.teamsGrid.map((row) => row.matches[mIdx]);
+    const colMatches = sumula.teamsGrid.map((row) => row.matches?.[mIdx] || '-');
     const hasAnyMark = colMatches.some((m) => m === 'V' || m === 'E');
     const elapsed = colTimer?.updatedAt ? nowTime - colTimer.updatedAt : 999999;
     
@@ -921,10 +921,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
       return;
     }
 
-    const cur = sumula.teamsGrid[tIdx].matches[mIdx];
+    const cur = sumula.teamsGrid[tIdx].matches?.[mIdx] || '-';
     const otherMatches = sumula.teamsGrid
       .filter((_, idx) => idx !== tIdx)
-      .map((row) => row.matches[mIdx]);
+      .map((row) => row.matches?.[mIdx] || '-');
 
     const otherVCount = otherMatches.filter((m) => m === 'V').length;
     const otherECount = otherMatches.filter((m) => m === 'E').length;
@@ -965,7 +965,8 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
 
     setSumula((prev) => {
       const copy = [...prev.teamsGrid];
-      const mCopy = [...copy[tIdx].matches];
+      const mCopy = [...(copy[tIdx].matches || [])];
+      while (mCopy.length <= mIdx) mCopy.push('-');
       mCopy[mIdx] = next;
       copy[tIdx] = { ...copy[tIdx], matches: mCopy };
 
@@ -988,12 +989,35 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     });
   };
 
+  const gridMatchCount = useMemo(() => {
+    return Math.max(15, ...(sumula.teamsGrid || []).map((r) => (r.matches || []).length));
+  }, [sumula.teamsGrid]);
+
+  const handleAddGridMatchColumn = () => {
+    if (!canEdit) return;
+    setSumula((prev) => {
+      const currentMax = Math.max(
+        15,
+        ...(prev.teamsGrid || []).map((r) => (r.matches || []).length)
+      );
+      const nextLen = currentMax + 1;
+      return {
+        ...prev,
+        teamsGrid: (prev.teamsGrid || []).map((row) => {
+          const padded = [...(row.matches || [])];
+          while (padded.length < nextLen) padded.push('-');
+          return { ...row, matches: padded };
+        }),
+      };
+    });
+  };
+
   // Iniciar pressão para desbloqueio da coluna inteira (3 segundos)
   const handleStartHold = (colIdx: number) => {
     if (!canEdit) return;
     const colKey = `col_${colIdx}`;
     const colTimer = sumula.gridTimers?.[colKey];
-    const colMatches = sumula.teamsGrid.map((row) => row.matches[colIdx]);
+    const colMatches = sumula.teamsGrid.map((row) => row.matches?.[colIdx] || '-');
     const hasAnyMark = colMatches.some((m) => m === 'V' || m === 'E');
     const elapsed = colTimer?.updatedAt ? nowTime - colTimer.updatedAt : 999999;
     const isLocked = Boolean(
@@ -1560,10 +1584,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                 <thead>
                   <tr className="bg-slate-100 text-[10px] font-bold text-slate-600">
                     <th className="p-1 text-left">Time</th>
-                    {Array.from({ length: 15 }).map((_, i) => {
+                    {Array.from({ length: gridMatchCount }).map((_, i) => {
                       const colKey = `col_${i}`;
                       const colTimer = sumula.gridTimers?.[colKey];
-                      const colMatches = sumula.teamsGrid.map((row) => row.matches[i]);
+                      const colMatches = sumula.teamsGrid.map((row) => row.matches[i] || '-');
                       const hasAnyMark = colMatches.some((m) => m === 'V' || m === 'E');
                       const elapsed = colTimer?.updatedAt ? nowTime - colTimer.updatedAt : 999999;
                       const isColLocked = Boolean(
@@ -1616,6 +1640,19 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                         </th>
                       );
                     })}
+                    {canEdit && (
+                      <th className="p-1 w-7">
+                        <button
+                          type="button"
+                          onClick={handleAddGridMatchColumn}
+                          title={`Adicionar partida J${gridMatchCount + 1}`}
+                          aria-label={`Adicionar partida J${gridMatchCount + 1}`}
+                          className="w-6 h-6 mx-auto rounded-md bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black text-xs flex items-center justify-center shadow-2xs transition cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
@@ -1624,10 +1661,11 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                       <td className="p-1 text-left font-sans font-bold text-slate-800 text-[10px] whitespace-nowrap">
                         {row.teamName}
                       </td>
-                      {row.matches.map((res, mIdx) => {
+                      {Array.from({ length: gridMatchCount }).map((_, mIdx) => {
+                        const res = row.matches?.[mIdx] || '-';
                         const colKey = `col_${mIdx}`;
                         const colTimer = sumula.gridTimers?.[colKey];
-                        const colMatches = sumula.teamsGrid.map((r) => r.matches[mIdx]);
+                        const colMatches = sumula.teamsGrid.map((r) => r.matches?.[mIdx] || '-');
                         const hasAnyMark = colMatches.some((m) => m === 'V' || m === 'E');
                         const elapsed = colTimer?.updatedAt
                           ? nowTime - colTimer.updatedAt
@@ -1708,6 +1746,7 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                           </td>
                         );
                       })}
+                      {canEdit && <td className="p-0.5" />}
                     </tr>
                   ))}
                 </tbody>

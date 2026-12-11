@@ -179,15 +179,47 @@ export async function generateSumulaReceiptImage(
   const confirmedCount = confirmedAthletes.length;
   const totalArrivalsCount = Math.max(rawArrivals.length, confirmedCount);
 
-  // Calcula altura dinâmica para caber TODOS os presentes e convidados (sem cortar em 18)
+  const teamLineupEntries = Object.entries(sumula.teamLineups || {}).slice(0, 4);
+  const allCards: { name: string; type: 'amarelo' | 'azul' | 'vermelho' }[] = [
+    ...(sumula.yellowCards || []).map((name) => ({ name, type: 'amarelo' as const })),
+    ...(sumula.blueCards || []).map((name) => ({ name, type: 'azul' as const })),
+    ...(sumula.redCards || []).map((name) => ({ name, type: 'vermelho' as const })),
+  ];
+  const highlights = sumula.highlightGoals || [];
+
+  // Calcula alturas dinâmicas de todas as seções para não cortar presentes, escalados, cartões ou gols destaque
+  const padX = 24;
+  const padY = 24;
   const headH = 154;
   const presRowsPerCol = Math.max(6, Math.ceil(confirmedAthletes.length / 3));
   const sec1H = Math.max(210, 44 + presRowsPerCol * 26 + 14);
-  const extraHeight = (headH - 145) + (sec1H - 210);
+  const gridH = 260;
+  const maxPlayersInTeam = Math.max(
+    8,
+    ...teamLineupEntries.map(([, players]) => (players || []).length)
+  );
+  const rosterBoxH = Math.max(260, 44 + maxPlayersInTeam * 26 + 12);
+  const cardRows = Math.max(allCards.length, highlights.length);
+  const cardSecH = Math.max(150, 44 + cardRows * 26 + 16);
+  const certH = 95;
 
-  // Dimensões A4 em alta definição proporcionais ao conteúdo
+  // Dimensões A4 em alta definição proporcionais ao conteúdo real
   const width = 1200;
-  const height = 1540 + extraHeight;
+  const height =
+    padY +
+    headH +
+    16 +
+    sec1H +
+    16 +
+    gridH +
+    16 +
+    (rosterBoxH * 2 + 12) +
+    16 +
+    cardSecH +
+    16 +
+    certH +
+    24 +
+    padY;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -202,8 +234,6 @@ export async function generateSumulaReceiptImage(
   ctx.fillRect(0, 0, width, height);
 
   // Folha da Prancheta (Margem interna elegante)
-  const padX = 24;
-  const padY = 24;
   const sheetW = width - padX * 2;
   const sheetH = height - padY * 2;
 
@@ -504,9 +534,14 @@ export async function generateSumulaReceiptImage(
     }
   });
 
-  // 4. SEÇÃO 2: GRADE DE PONTOS E PARTIDAS DOS TIMES (J1 A J15)
+  // 4. SEÇÃO 2: GRADE DE PONTOS E PARTIDAS DOS TIMES (J1 A JN DINÂMICO)
   curY += sec1H + 16;
-  const gridH = 260;
+
+  const teamsGrid = (sumula.teamsGrid || []).slice(0, 4);
+  const matchColCount = Math.max(
+    15,
+    ...teamsGrid.map((r) => (r.matches || []).length)
+  );
 
   ctx.fillStyle = '#ffffff';
   roundRect(ctx, padX + 24, curY, sheetW - 48, gridH, 12);
@@ -529,15 +564,20 @@ export async function generateSumulaReceiptImage(
   ctx.fillStyle = '#0f172a';
   ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('⚽ PONTOS E PARTIDAS DOS TIMES (JOGOS J1 A J15)', padX + 38, curY + 24);
+  ctx.fillText(
+    `⚽ PONTOS E PARTIDAS DOS TIMES (JOGOS J1 A J${matchColCount})`,
+    padX + 38,
+    curY + 24
+  );
 
-  // Tabela da Grade (132 + 15*52 + 3*48 = 1056 <= 1080 de largura interna)
+  // Tabela da Grade com largura de coluna adaptativa para J1..JN
   const tableX = padX + 36;
   const tableY = curY + 48;
   const tableW = sheetW - 72;
-  const teamColW = 132;
-  const matchColW = 52;
-  const statColW = 48;
+  const teamColW = matchColCount > 18 ? 112 : 132;
+  const statColW = matchColCount > 18 ? 42 : 48;
+  const matchColW = (tableW - teamColW - statColW * 3) / matchColCount;
+  const statsStartX = tableX + teamColW + matchColCount * matchColW;
 
   // Linha do Cabeçalho da Tabela
   ctx.fillStyle = '#0f172a';
@@ -550,19 +590,20 @@ export async function generateSumulaReceiptImage(
   ctx.fillText('TIME', tableX + 12, tableY + 20);
 
   ctx.textAlign = 'center';
-  for (let j = 0; j < 15; j++) {
+  ctx.font = `900 ${matchColCount > 18 ? 9 : 11}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  for (let j = 0; j < matchColCount; j++) {
     ctx.fillText(`J${j + 1}`, tableX + teamColW + j * matchColW + matchColW / 2, tableY + 20);
   }
 
+  ctx.font = '900 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.fillStyle = '#34d399';
-  ctx.fillText('V', tableX + teamColW + 15 * matchColW + statColW / 2, tableY + 20);
+  ctx.fillText('V', statsStartX + statColW / 2, tableY + 20);
   ctx.fillStyle = '#fbbf24';
-  ctx.fillText('E', tableX + teamColW + 15 * matchColW + statColW + statColW / 2, tableY + 20);
+  ctx.fillText('E', statsStartX + statColW + statColW / 2, tableY + 20);
   ctx.fillStyle = '#38bdf8';
-  ctx.fillText('PTS', tableX + teamColW + 15 * matchColW + statColW * 2 + statColW / 2, tableY + 20);
+  ctx.fillText('PTS', statsStartX + statColW * 2 + statColW / 2, tableY + 20);
 
   // 4 Linhas dos Times
-  const teamsGrid = (sumula.teamsGrid || []).slice(0, 4);
   teamsGrid.forEach((row, tIdx) => {
     const rowY = tableY + 36 + tIdx * 42;
 
@@ -582,13 +623,15 @@ export async function generateSumulaReceiptImage(
 
     let vCount = 0;
     let eCount = 0;
+    const cellPad = matchColW < 38 ? 2 : 5;
+    const cellFont = matchColW < 38 ? 11 : 13;
 
-    // 15 Partidas
-    for (let mIdx = 0; mIdx < 15; mIdx++) {
+    // Partidas dinâmicas J1..JN
+    for (let mIdx = 0; mIdx < matchColCount; mIdx++) {
       const res = row.matches?.[mIdx] || '-';
-      const cellX = tableX + teamColW + mIdx * matchColW + 6;
+      const cellX = tableX + teamColW + mIdx * matchColW + cellPad;
       const cellY = rowY + 5;
-      const cellW = matchColW - 12;
+      const cellW = Math.max(16, matchColW - cellPad * 2);
       const cellH = 28;
 
       if (res === 'V') {
@@ -597,7 +640,7 @@ export async function generateSumulaReceiptImage(
         roundRect(ctx, cellX, cellY, cellW, cellH, 6);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = `900 ${cellFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText('V', cellX + cellW / 2, cellY + 19);
       } else if (res === 'E') {
@@ -606,7 +649,7 @@ export async function generateSumulaReceiptImage(
         roundRect(ctx, cellX, cellY, cellW, cellH, 6);
         ctx.fill();
         ctx.fillStyle = '#78350f';
-        ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = `900 ${cellFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText('E', cellX + cellW / 2, cellY + 19);
       } else {
@@ -614,7 +657,7 @@ export async function generateSumulaReceiptImage(
         roundRect(ctx, cellX, cellY, cellW, cellH, 6);
         ctx.fill();
         ctx.fillStyle = '#94a3b8';
-        ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = `bold ${cellFont}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText('-', cellX + cellW / 2, cellY + 19);
       }
@@ -626,23 +669,21 @@ export async function generateSumulaReceiptImage(
 
     ctx.fillStyle = '#059669';
     ctx.font = '900 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.fillText(String(vCount), tableX + teamColW + 15 * matchColW + statColW / 2, rowY + 24);
+    ctx.fillText(String(vCount), statsStartX + statColW / 2, rowY + 24);
 
     ctx.fillStyle = '#d97706';
     ctx.font = '900 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.fillText(String(eCount), tableX + teamColW + 15 * matchColW + statColW + statColW / 2, rowY + 24);
+    ctx.fillText(String(eCount), statsStartX + statColW + statColW / 2, rowY + 24);
 
     ctx.fillStyle = '#0284c7';
     ctx.font = '900 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.fillText(String(pts), tableX + teamColW + 15 * matchColW + statColW * 2 + statColW / 2, rowY + 24);
+    ctx.fillText(String(pts), statsStartX + statColW * 2 + statColW / 2, rowY + 24);
   });
 
   // 5. SEÇÃO 3: ESCALAÇÃO & GOLS POR TIME (Grid 2x2)
   curY += gridH + 16;
   const rosterBoxW = (sheetW - 48 - 14) / 2;
-  const rosterBoxH = 260;
 
-  const teamLineupEntries = Object.entries(sumula.teamLineups || {}).slice(0, 4);
   teamLineupEntries.forEach(([tName, players], idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);
@@ -678,8 +719,8 @@ export async function generateSumulaReceiptImage(
     ctx.textAlign = 'right';
     ctx.fillText(`⚽ ${totalGoals} Gol${totalGoals !== 1 ? 's' : ''}`, boxX + rosterBoxW - 14, boxY + 23);
 
-    // Lista de Jogadores escalados (até 8 atletas)
-    const displayPlayers = players.slice(0, 8);
+    // Lista completa de jogadores escalados (altura da caixa cresce dinamicamente)
+    const displayPlayers = players || [];
     displayPlayers.forEach((p, pI) => {
       const pY = boxY + 44 + pI * 26;
       const hasGoals = Number(p.goals) > 0;
@@ -712,9 +753,8 @@ export async function generateSumulaReceiptImage(
     });
   });
 
-  // 6. SEÇÃO 4: CARTÕES E GOLS DESTAQUE (Lado a Lado)
-  curY += rosterBoxH * 2 + 24;
-  const cardSecH = 150;
+  // 6. SEÇÃO 4: CARTÕES E GOLS DESTAQUE (Lado a Lado, altura dinâmica sem cortes)
+  curY += rosterBoxH * 2 + 28;
   const halfW = (sheetW - 48 - 14) / 2;
 
   // Caixa Esquerda: Cartões Aplicados
@@ -740,11 +780,20 @@ export async function generateSumulaReceiptImage(
   ctx.textAlign = 'left';
   ctx.fillText('🟨 🟦 🟥 CARTÕES APLICADOS NA RODADA', padX + 36, curY + 22);
 
-  const allCards: { name: string; type: 'amarelo' | 'azul' | 'vermelho' }[] = [
-    ...(sumula.yellowCards || []).map((name) => ({ name, type: 'amarelo' as const })),
-    ...(sumula.blueCards || []).map((name) => ({ name, type: 'azul' as const })),
-    ...(sumula.redCards || []).map((name) => ({ name, type: 'vermelho' as const })),
-  ];
+  // Resumo rápido de contagem por cor no canto direito do cabeçalho
+  const yellowCount = (sumula.yellowCards || []).length;
+  const blueCount = (sumula.blueCards || []).length;
+  const redCount = (sumula.redCards || []).length;
+  if (allCards.length > 0) {
+    const summaryParts: string[] = [];
+    if (yellowCount > 0) summaryParts.push(`🟨 ${yellowCount}`);
+    if (blueCount > 0) summaryParts.push(`🟦 ${blueCount}`);
+    if (redCount > 0) summaryParts.push(`🟥 ${redCount}`);
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(summaryParts.join(' · '), padX + 24 + halfW - 14, curY + 22);
+  }
 
   if (allCards.length === 0) {
     ctx.fillStyle = '#059669';
@@ -752,13 +801,41 @@ export async function generateSumulaReceiptImage(
     ctx.textAlign = 'center';
     ctx.fillText('✓ Jogo Limpo · Nenhum cartão registrado na súmula.', padX + 24 + halfW / 2, curY + 85);
   } else {
-    allCards.slice(0, 4).forEach((c, cI) => {
-      const cY = curY + 42 + cI * 25;
-      const cardIcon = c.type === 'vermelho' ? '🟥 Vermelho' : c.type === 'azul' ? '🟦 Azul' : '🟨 Amarelo';
+    allCards.forEach((c, cI) => {
+      const cY = curY + 42 + cI * 26;
+      const badgeStyle =
+        c.type === 'vermelho'
+          ? { bg: '#fee2e2', border: '#ef4444', text: '#b91c1c', label: '🟥 VERMELHO' }
+          : c.type === 'azul'
+          ? { bg: '#dbeafe', border: '#3b82f6', text: '#1d4ed8', label: '🟦 AZUL' }
+          : { bg: '#fef3c7', border: '#f59e0b', text: '#b45309', label: '🟨 AMARELO' };
+
+      const badgeW = 92;
+      const badgeH = 19;
+      const badgeX = padX + 36;
+      const badgeY = cY + 1;
+
+      ctx.fillStyle = badgeStyle.bg;
+      roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 5);
+      ctx.fill();
+      ctx.strokeStyle = badgeStyle.border;
+      ctx.lineWidth = 1;
+      roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 5);
+      ctx.stroke();
+
+      ctx.fillStyle = badgeStyle.text;
+      ctx.font = '900 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(badgeStyle.label, badgeX + badgeW / 2, badgeY + 13);
+
       ctx.textAlign = 'left';
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText(truncateCanvasText(ctx, `${cardIcon}: ${c.name}`, halfW - 32), padX + 36, cY + 14);
+      ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(
+        truncateCanvasText(ctx, c.name, halfW - badgeW - 36),
+        badgeX + badgeW + 10,
+        badgeY + 14
+      );
     });
   }
 
@@ -786,30 +863,28 @@ export async function generateSumulaReceiptImage(
   ctx.textAlign = 'left';
   ctx.fillText('⭐ GOLS DESTAQUE DA RODADA', destX + 16, curY + 22);
 
-  const highlights = sumula.highlightGoals || [];
   if (highlights.length === 0) {
     ctx.fillStyle = '#64748b';
     ctx.font = 'italic 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('Nenhum gol destaque registrado nesta rodada.', destX + halfW / 2, curY + 85);
   } else {
-    highlights.slice(0, 4).forEach((h, hI) => {
-      const hY = curY + 42 + hI * 25;
+    highlights.forEach((h, hI) => {
+      const hY = curY + 42 + hI * 26;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-      ctx.fillText(truncateCanvasText(ctx, `⚽ ${h.player}`, halfW - 140), destX + 16, hY + 14);
+      ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText(truncateCanvasText(ctx, `⚽ ${h.player}`, halfW - 140), destX + 16, hY + 15);
 
       ctx.fillStyle = '#0284c7';
       ctx.font = 'bold 11px "Courier New", monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(`Horário: ${h.time}`, destX + halfW - 16, hY + 14);
+      ctx.fillText(`Horário: ${h.time}`, destX + halfW - 16, hY + 15);
     });
   }
 
   // 7. SEÇÃO 5: RODAPÉ COM CERTIFICADO E HOMOLOGAÇÃO
   curY += cardSecH + 16;
-  const certH = 95;
 
   ctx.fillStyle = '#f0fdf4';
   roundRect(ctx, padX + 24, curY, sheetW - 48, certH, 12);
