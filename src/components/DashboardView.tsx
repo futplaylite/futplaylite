@@ -31,6 +31,14 @@ import {
   SumulaData,
 } from './SumulaPeladaView';
 import { isSupabaseConfigured, supabaseService } from '../lib/supabase';
+import {
+  SUPER_CAPAS_PHOTO_STORAGE_KEY,
+  getInMemorySumulas,
+  mergeRemoteAndLocalSumulas,
+  normalizeAndSortSumulas,
+  safeLocalStorageSet,
+  saveSumulasToCache,
+} from '../lib/utils/mediaStorage';
 import { PeladaScheduleConfig } from '../types/league';
 import { getSkillDefinitions } from '../lib/utils/skillDefinitions';
 export type { PeladaScheduleConfig };
@@ -305,6 +313,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     matches,
     selectedCityId,
     selectedSeasonId,
+    peladaSumulas,
     updatePlayerSkills,
     recordAuditLog,
     notify,
@@ -407,7 +416,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [editTime, setEditTime] = useState<string>(peladaConfig.time);
   const [editVenue, setEditVenue] = useState<string>(peladaConfig.venueName);
   const [isSavingSchedule, setIsSavingSchedule] = useState<boolean>(false);
-  const [storedSumulas, setStoredSumulas] = useState<SumulaData[]>(getStoredSumulas);
+  const [storedSumulas, setStoredSumulas] = useState<SumulaData[]>(() =>
+    peladaSumulas.length > 0 ? peladaSumulas : getStoredSumulas()
+  );
+
+  // Mantém storedSumulas sempre sincronizado com o estado reativo do LeagueContext
+  useEffect(() => {
+    if (peladaSumulas.length > 0) {
+      setStoredSumulas(peladaSumulas);
+    }
+  }, [peladaSumulas]);
 
   // Sincroniza a programação do baba do time a partir do Supabase (para todos os atletas do time)
   useEffect(() => {
@@ -493,60 +511,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Mantém a lista de súmulas atualizada no dashboard quando houver sincronização remota ou local
   useEffect(() => {
-    const handleSumulasChanged = () => {
+    let isCancelled = false;
+
+    const handleSumulasChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ sumulas?: SumulaData[] }>)?.detail;
+      if (Array.isArray(detail?.sumulas)) {
+        setStoredSumulas(normalizeAndSortSumulas(detail.sumulas));
+        return;
+      }
       setStoredSumulas(getStoredSumulas());
     };
     window.addEventListener('futplay_sumulas_changed', handleSumulasChanged);
 
-    // Busca súmulas online no Supabase na montagem para garantir sincronização entre aparelhos
-    if (isSupabaseConfigured()) {
+    const syncSumulasFromCloud = () => {
+      if (!isSupabaseConfigured()) return;
       supabaseService.getPeladaSumulas().then((remote) => {
-        if (!remote) return;
-        const ALL_KEY = 'futplay_todas_sumulas_peladas_v1';
-        const local = getStoredSumulas();
-        const remoteIds = new Set(remote.map((r) => r.id));
-        const now = Date.now();
-        const resultMap = new Map<string, SumulaData>();
-
-        for (const r of remote) {
-          resultMap.set(r.id, r);
-        }
-
-        // Remove do cache local súmulas excluídas na nuvem (mantém apenas rascunhos recentes < 45s)
-        for (const loc of local) {
-          if (!remoteIds.has(loc.id)) {
-            const ageMs = now - new Date(loc.lastUpdated || 0).getTime();
-            if (ageMs < 45000 && (loc.status === 'em_andamento' || loc.status === 'finalizada')) {
-              resultMap.set(loc.id, loc);
-            }
-          } else {
-            const rem = resultMap.get(loc.id);
-            if (rem) {
-              const locT = new Date(loc.lastUpdated || 0).getTime();
-              const remT = new Date(rem.lastUpdated || 0).getTime();
-              if (rem.status === 'finalizada' && loc.status !== 'finalizada') {
-                resultMap.set(loc.id, rem);
-              } else if (loc.status === 'finalizada' && rem.status !== 'finalizada' && locT > remT) {
-                resultMap.set(loc.id, loc);
-              } else if (locT > remT) {
-                resultMap.set(loc.id, loc);
-              }
-            }
-          }
-        }
-
-        const merged = Array.from(resultMap.values()).sort((a, b) => {
-          const tA = new Date(a.lastUpdated || a.matchDate || 0).getTime();
-          const tB = new Date(b.lastUpdated || b.matchDate || 0).getTime();
-          return tB - tA;
-        });
-        localStorage.setItem(ALL_KEY, JSON.stringify(merged));
-        setStoredSumulas(merged);
+        if (isCancelled || !remote) return;
+        const local = getInMemorySumulas() || getStoredSumulas();
+        const merged = mergeRemoteAndLocalSumulas(remote, local);
+        const nextActive = merged.find((s) => s.status === 'em_andamento') || merged[0] || null;
+        const saved = saveSumulasToCache(merged, { activeSumula: nextActive });
+        setStoredSumulas(saved);
       });
-    }
+    };
+
+    // Busca súmulas online no Supabase na montagem e ao retornar ao app
+    syncSumulasFromCloud();
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncSumulasFromCloud();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', syncSumulasFromCloud);
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('futplay_sumulas_changed', handleSumulasChanged);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', syncSumulasFromCloud);
     };
   }, []);
 
@@ -587,12 +593,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Encontra a súmula mais recente do time que possui jogos realizados com vitórias/empates
   const latestSumulaWithGames = useMemo(() => {
-    return myTeamSumulas.find((s) =>
+    const sorted = normalizeAndSortSumulas(myTeamSumulas);
+    return sorted.find((s) =>
       (s.teamsGrid || []).some((row) =>
         (row.matches || []).some((m) => m === 'V' || m === 'E' || m === 'D')
       )
     );
   }, [myTeamSumulas]);
+
+  // Sincroniza a foto remota dos Super Capas quando uma súmula atualizada chega do Supabase
+  useEffect(() => {
+    const remotePhoto = latestSumulaWithGames?.superCapasPhotoUrl;
+    if (remotePhoto && remotePhoto !== superCapasPhoto) {
+      setSuperCapasPhoto(remotePhoto);
+      safeLocalStorageSet(SUPER_CAPAS_PHOTO_STORAGE_KEY, remotePhoto);
+    }
+  }, [latestSumulaWithGames?.id, latestSumulaWithGames?.superCapasPhotoUrl]);
 
   const handleSuperCapasPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canRenewSuperCapasPhoto) return;
@@ -604,9 +620,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       // Comprime a foto para ~60-120 KB antes de salvar (fotos brutas de celular de 5-12 MB falhavam no Supabase e localStorage)
       const compressedDataUrl = await compressLandscapePhotoToDataUrl(file);
       setSuperCapasPhoto(compressedDataUrl);
-      try {
-        localStorage.setItem('futplay_super_capas_team_photo_v1', compressedDataUrl);
-      } catch {}
+      safeLocalStorageSet(SUPER_CAPAS_PHOTO_STORAGE_KEY, compressedDataUrl);
 
       // Sincroniza a foto na própria súmula ativa dos Super Capas para que todos os jogadores recebam pelo Supabase
       if (latestSumulaWithGames) {

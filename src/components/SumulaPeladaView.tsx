@@ -17,10 +17,15 @@ import { useLeague } from '../lib/store/LeagueContext';
 import { ShareSumulaReceiptModal } from './ShareSumulaReceiptModal';
 import { SumulaData } from '../types/league';
 import { isSupabaseConfigured, supabaseService } from '../lib/supabase';
+import {
+  ALL_SUMULAS_STORAGE_KEY,
+  ACTIVE_SUMULA_STORAGE_KEY as STORAGE_KEY,
+  getInMemorySumulas,
+  normalizeAndSortSumulas,
+  saveSumulasToCache,
+} from '../lib/utils/mediaStorage';
 export type { SumulaData };
-
-const STORAGE_KEY = 'futplay_sumula_pelada_ativa_v1';
-export const ALL_SUMULAS_STORAGE_KEY = 'futplay_todas_sumulas_peladas_v1';
+export { ALL_SUMULAS_STORAGE_KEY };
 
 /**
  * Identifica se um atleta é do tipo Goleiro (pelo flag explícito ou pelo nome esportivo)
@@ -107,51 +112,19 @@ export const buildDefaultArrivalList = (): SumulaData['arrivalList'] => [];
  * Retorna apenas as súmulas reais cadastradas, expurgando automaticamente a súmula antiga de teste
  */
 export const getStoredSumulas = (): SumulaData[] => {
+  const inMem = getInMemorySumulas();
+  if (inMem) {
+    return inMem;
+  }
+
   try {
     const listRaw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
     if (listRaw !== null) {
       const parsed = JSON.parse(listRaw);
       if (Array.isArray(parsed)) {
-        // Remove sumula de teste/demonstração legada e registros auxiliares (financeiro/agenda/auditoria)
-        const realSumulas = parsed.filter(
-          (s) =>
-            s &&
-            s.id &&
-            s.id !== 'pelada-rodada-atual' &&
-            s.id !== 'demo-sumula' &&
-            s.id !== 'template' &&
-            !s.id.startsWith('finance_ledger_') &&
-            !s.id.startsWith('monthly_') &&
-            !s.id.startsWith('pelada_schedule_') &&
-            !s.id.startsWith('audit_logs_') &&
-            !s.id.startsWith('user_session_') &&
-            !s.id.startsWith('evals_player_') &&
-            s.id !== 'futplay_peer_evaluations_ledger_v1' &&
-            (s.status === 'em_andamento' || s.status === 'finalizada' || (s.status as string) === 'cancelada')
-        );
-
-        // Deduplica estritamente por ID (nunca esconde súmulas reais com IDs distintos do Supabase,
-        // evitando que uma duplicata oculta "reapareça" magicamente quando a outra for finalizada)
-        const byId = new Map<string, SumulaData>();
-        for (const s of realSumulas) {
-          const existing = byId.get(s.id);
-          if (!existing) {
-            byId.set(s.id, s);
-          } else {
-            const existTime = new Date(existing.lastUpdated || 0).getTime();
-            const currTime = new Date(s.lastUpdated || 0).getTime();
-            if (
-              (s.status === 'finalizada' && existing.status !== 'finalizada') ||
-              (currTime > existTime && !(existing.status === 'finalizada' && s.status !== 'finalizada'))
-            ) {
-              byId.set(s.id, s);
-            }
-          }
-        }
-        const deduplicated = Array.from(byId.values());
-
+        const deduplicated = normalizeAndSortSumulas(parsed);
         if (deduplicated.length !== parsed.length) {
-          localStorage.setItem(ALL_SUMULAS_STORAGE_KEY, JSON.stringify(deduplicated));
+          saveSumulasToCache(deduplicated, { dispatchEvent: false });
         }
         return deduplicated;
       }
@@ -206,16 +179,10 @@ export const saveSumulaToList = (
     } else {
       updatedList = [sumulaToSave, ...list];
     }
-    localStorage.setItem(ALL_SUMULAS_STORAGE_KEY, JSON.stringify(updatedList));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(sumulaToSave));
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('futplay_sumulas_changed', {
-          detail: { savedId: sumulaToSave.id, count: updatedList.length },
-        })
-      );
-    }
+    saveSumulasToCache(updatedList, {
+      activeSumula: sumulaToSave,
+      savedId: sumulaToSave.id,
+    });
   } catch (e) {
     console.warn('Erro ao salvar súmula na lista local:', e);
   }
@@ -244,27 +211,11 @@ export const deleteSumulaFromList = (sumulaId: string) => {
   try {
     const list = getStoredSumulas();
     const updatedList = list.filter((s) => s.id !== sumulaId);
-    localStorage.setItem(ALL_SUMULAS_STORAGE_KEY, JSON.stringify(updatedList));
-    if (localStorage.getItem(STORAGE_KEY)) {
-      try {
-        const active = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-        if (active.id === sumulaId) {
-          if (updatedList.length > 0) {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedList[0]));
-          } else {
-            localStorage.removeItem(STORAGE_KEY);
-          }
-        }
-      } catch {}
-    }
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('futplay_sumulas_changed', {
-          detail: { deletedId: sumulaId, count: updatedList.length },
-        })
-      );
-    }
+    const nextActive = updatedList.length > 0 ? updatedList[0] : null;
+    saveSumulasToCache(updatedList, {
+      activeSumula: nextActive,
+      deletedId: sumulaId,
+    });
   } catch (e) {
     console.warn('Erro ao excluir súmula local:', e);
   }

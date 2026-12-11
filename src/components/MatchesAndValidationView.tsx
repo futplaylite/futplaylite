@@ -15,6 +15,8 @@ import { DisputeReasonCode, MatchFormat } from '../types/league';
 import { SumulaPeladaView, getStoredSumulas, deleteSumulaFromList, SumulaData } from './SumulaPeladaView';
 import { SumulaOficialView } from './SumulaOficialView';
 import { TeamCrestBadge } from './TeamCrestBadge';
+import { isSupabaseConfigured, supabaseService } from '../lib/supabase';
+import { getInMemorySumulas, mergeRemoteAndLocalSumulas, saveSumulasToCache } from '../lib/utils/mediaStorage';
 
 interface MatchesAndValidationViewProps {
   initialMatchId?: string;
@@ -32,6 +34,7 @@ export const MatchesAndValidationView: React.FC<
     evidenceFiles,
     pointTransactions,
     profiles,
+    peladaSumulas,
     currentUser,
     currentPlayerProfile,
     switchActiveUser,
@@ -194,24 +197,44 @@ export const MatchesAndValidationView: React.FC<
   const [sumulasVersion, setSumulasVersion] = useState<number>(0);
 
   useEffect(() => {
+    let isCancelled = false;
+
     const handleSumulasChanged = () => {
       setSumulasVersion((v) => v + 1);
     };
     window.addEventListener('futplay_sumulas_changed', handleSumulasChanged);
+
+    // Garante busca imediata no Supabase ao abrir a aba Partidas/Súmulas
+    if (isSupabaseConfigured()) {
+      supabaseService.getPeladaSumulas().then((remote) => {
+        if (isCancelled || !remote) return;
+        const local = getInMemorySumulas() || getStoredSumulas();
+        const merged = mergeRemoteAndLocalSumulas(remote, local);
+        const nextActive = merged.find((s) => s.status === 'em_andamento') || merged[0] || null;
+        saveSumulasToCache(merged, { activeSumula: nextActive });
+      });
+    }
+
     return () => {
+      isCancelled = true;
       window.removeEventListener('futplay_sumulas_changed', handleSumulasChanged);
     };
   }, []);
 
   const allSavedSumulas: SumulaData[] = useMemo(() => {
-    return getStoredSumulas();
-  }, [sumulasVersion]);
+    return peladaSumulas.length > 0 ? peladaSumulas : getStoredSumulas();
+  }, [peladaSumulas, sumulasVersion]);
 
-  const userTeam = (
-    currentUser.teamName ||
-    currentPlayerProfile?.teamName ||
-    ''
-  ).trim().toLowerCase();
+  const normalizeTeamKey = (name?: string) =>
+    (name || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const userTeam = normalizeTeamKey(
+    currentUser.teamName || currentPlayerProfile?.teamName || ''
+  );
 
   const isAdmin = currentUser.role === 'admin';
 
@@ -219,7 +242,7 @@ export const MatchesAndValidationView: React.FC<
   const visibleSumulas = useMemo(() => {
     return allSavedSumulas.filter((s) => {
       if (isAdmin) return true;
-      const sTeam = (s.teamName || '').trim().toLowerCase();
+      const sTeam = normalizeTeamKey(s.teamName);
       if (!userTeam) return false;
       return sTeam === userTeam;
     });

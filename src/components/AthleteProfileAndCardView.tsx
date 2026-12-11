@@ -109,6 +109,7 @@ export const AthleteProfileAndCardView: React.FC<
     currentPlayerProfile,
     selectedSeasonId,
     selectedCityId,
+    peladaSumulas,
     updateOwnProfile,
     deleteUserAccount,
     updatePlayerSkills,
@@ -286,7 +287,8 @@ export const AthleteProfileAndCardView: React.FC<
       const pKey = targetProfile.displayName.trim().toLowerCase();
       if (!pKey) return res;
       const targetTeamNorm = (targetProfile.teamName || '').trim().toLowerCase();
-      const sumulas = getStoredSumulas().filter((s) => {
+      const sourceSumulas = peladaSumulas.length > 0 ? peladaSumulas : getStoredSumulas();
+      const sumulas = sourceSumulas.filter((s) => {
         if (s.status !== 'finalizada') return false;
         if (!targetTeamNorm || targetTeamNorm === 'meu time' || targetTeamNorm === 'sem time') return true;
         const sTeam = (s.teamName || '').trim().toLowerCase();
@@ -375,7 +377,7 @@ export const AthleteProfileAndCardView: React.FC<
       );
     } catch {}
     return res;
-  }, [targetProfile.displayName, targetProfile.teamName, seasonEntries, sumulasVersion]);
+  }, [targetProfile.displayName, targetProfile.teamName, seasonEntries, peladaSumulas, sumulasVersion]);
 
   const useSumulaTruth = sumulaAgg.hasFinalizedSumulas;
   const targetEntry = {

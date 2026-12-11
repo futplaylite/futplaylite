@@ -416,6 +416,7 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
     selectedSeasonId,
     currentUser,
     currentPlayerProfile,
+    peladaSumulas,
   } = useLeague();
 
   const userTeamName =
@@ -477,7 +478,8 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
     let hasFinalizedSumulas = false;
 
     try {
-      const finalizedSumulas = getStoredSumulas().filter((s) => {
+      const sourceSumulas = peladaSumulas.length > 0 ? peladaSumulas : getStoredSumulas();
+      const finalizedSumulas = sourceSumulas.filter((s) => {
         if (s.status !== 'finalizada') return false;
         if (!targetTeamNorm) return true;
         const sTeam = (s.teamName || '').trim().toLowerCase();
@@ -750,6 +752,7 @@ export const LeagueRankingView: React.FC<LeagueRankingViewProps> = ({
     profiles,
     selectedCityId,
     category,
+    peladaSumulas,
     sumulasVersion,
   ]);
 

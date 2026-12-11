@@ -66,6 +66,18 @@ import {
   isEvaluationValidForPosition,
   isGoalkeeperPosition,
 } from '../utils/skillDefinitions';
+import {
+  ALL_SUMULAS_STORAGE_KEY,
+  SUPER_CAPAS_PHOTO_STORAGE_KEY,
+  getInMemorySumulas,
+  loadAvatarsFromIndexedDb,
+  loadSumulasFromIndexedDb,
+  mergeRemoteAndLocalSumulas,
+  normalizeAndSortSumulas,
+  safeLocalStorageSet,
+  saveAvatarsToIndexedDb,
+  saveSumulasToCache,
+} from '../utils/mediaStorage';
 
 const STORAGE_KEY = 'futplay_lite_planalto_ba_v3_clean';
 const ACTIVE_USER_STORAGE_KEY = 'futplay_lite_active_user_id_v3';
@@ -365,6 +377,7 @@ interface LeagueContextValue extends LeagueState {
     amount?: number
   ) => boolean;
   updateMonthlyConfig: (config: Partial<PeladaMonthlyConfig>) => boolean;
+  peladaSumulas: SumulaData[];
   finalizePeladaSumula: (sumula: SumulaData) => boolean;
   addTeamTransaction: (tx: Omit<TeamTransaction, 'id' | 'createdAt'>) => boolean;
   deleteTeamTransaction: (id: string) => boolean;
@@ -748,6 +761,22 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
   const [notification, setNotification] = useState<NotificationBanner | null>(
     null
   );
+  const [peladaSumulas, setPeladaSumulas] = useState<SumulaData[]>(() => {
+    const inMem = getInMemorySumulas();
+    if (inMem) return inMem;
+    try {
+      const raw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return normalizeAndSortSumulas(parsed);
+        }
+      }
+    } catch {}
+    return [];
+  });
+  const peladaSumulasRef = useRef<SumulaData[]>(peladaSumulas);
+  peladaSumulasRef.current = peladaSumulas;
 
   // Cronômetro da Súmula integrado ao Cabeçalho do App
   const [isStopwatchActive, setIsStopwatchActive] = useState<boolean>(false);
@@ -803,12 +832,83 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (e) {
-      console.warn('Falha ao persistir estado no localStorage:', e);
-    }
+    persistLeagueStateSafely(state);
   }, [state]);
+
+  // Hidrata avatares e súmulas completas (com fotos Super Capas) do IndexedDB na inicialização
+  useEffect(() => {
+    let mounted = true;
+    loadAvatarsFromIndexedDb()
+      .then((avatars) => {
+        if (!mounted || !avatars || Object.keys(avatars).length === 0) return;
+        setState((prev) => {
+          let changed = false;
+          const nextProfiles = prev.profiles.map((p) => {
+            if (!p.avatarUrl && avatars[p.id]) {
+              changed = true;
+              return { ...p, avatarUrl: avatars[p.id] };
+            }
+            return p;
+          });
+          return changed ? { ...prev, profiles: nextProfiles } : prev;
+        });
+      })
+      .catch(() => {});
+
+    loadSumulasFromIndexedDb()
+      .then((idbSumulas) => {
+        if (!mounted || !idbSumulas || idbSumulas.length === 0) return;
+        const currentList = peladaSumulasRef.current;
+        const byId = new Map<string, SumulaData>();
+        for (const s of idbSumulas) byId.set(s.id, s);
+        for (const cur of currentList) {
+          const idbItem = byId.get(cur.id);
+          if (!idbItem) {
+            byId.set(cur.id, cur);
+          } else {
+            const curT = new Date(cur.lastUpdated || 0).getTime();
+            const idbT = new Date(idbItem.lastUpdated || 0).getTime();
+            if (curT > idbT) {
+              byId.set(cur.id, {
+                ...cur,
+                superCapasPhotoUrl: cur.superCapasPhotoUrl || idbItem.superCapasPhotoUrl,
+              });
+            } else if (!idbItem.superCapasPhotoUrl && cur.superCapasPhotoUrl) {
+              byId.set(cur.id, { ...idbItem, superCapasPhotoUrl: cur.superCapasPhotoUrl });
+            }
+          }
+        }
+        const merged = saveSumulasToCache(Array.from(byId.values()), { dispatchEvent: false });
+        setPeladaSumulas(merged);
+      })
+      .catch(() => {});
+
+    const onSumulasChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ sumulas?: SumulaData[] }>)?.detail;
+      if (Array.isArray(detail?.sumulas)) {
+        setPeladaSumulas(normalizeAndSortSumulas(detail.sumulas));
+        return;
+      }
+      const inMem = getInMemorySumulas();
+      if (inMem) {
+        setPeladaSumulas(inMem);
+        return;
+      }
+      try {
+        const raw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setPeladaSumulas(normalizeAndSortSumulas(parsed));
+        }
+      } catch {}
+    };
+
+    window.addEventListener('futplay_sumulas_changed', onSumulasChanged);
+    return () => {
+      mounted = false;
+      window.removeEventListener('futplay_sumulas_changed', onSumulasChanged);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -1034,128 +1134,76 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
   const reconcileSumulas = (remoteSumulas: SumulaData[] | null): SumulaData[] | null => {
     if (remoteSumulas === null) return null;
     try {
-      const ALL_KEY = 'futplay_todas_sumulas_peladas_v1';
-      const ACTIVE_KEY = 'futplay_sumula_pelada_ativa_v1';
-      const raw = localStorage.getItem(ALL_KEY);
-      const localList: SumulaData[] = raw ? JSON.parse(raw) : [];
-      const remoteIds = new Set(remoteSumulas.map((s) => s.id));
-      const now = Date.now();
-
-      // Mapa inicial com as súmulas que existem no banco remoto
-      const resultMap = new Map<string, SumulaData>();
-      for (const remote of remoteSumulas) {
-        resultMap.set(remote.id, remote);
-      }
-
-      // Verifica itens locais: preserva rascunhos recém-criados (< 45s), remove os que foram excluídos na nuvem
-      for (const loc of localList) {
-        if (!remoteIds.has(loc.id)) {
-          const ageMs = now - new Date(loc.lastUpdated || 0).getTime();
-          if (ageMs < 45000 && (loc.status === 'em_andamento' || loc.status === 'finalizada')) {
-            resultMap.set(loc.id, loc);
-          }
-        } else {
-          const rem = resultMap.get(loc.id);
-          if (rem) {
-            const locTime = new Date(loc.lastUpdated || 0).getTime();
-            const remTime = new Date(rem.lastUpdated || 0).getTime();
-            // Blindagem: um rascunho local 'em_andamento' NUNCA sobrescreve uma súmula já 'finalizada' na nuvem
-            if (rem.status === 'finalizada' && loc.status !== 'finalizada') {
-              resultMap.set(loc.id, rem);
-            } else if (loc.status === 'finalizada' && rem.status !== 'finalizada' && locTime > remTime) {
-              resultMap.set(loc.id, loc);
-              supabaseService.savePeladaSumula(loc).catch(() => {});
-            } else if (locTime > remTime) {
-              resultMap.set(loc.id, loc);
-            }
-          }
-        }
-      }
-
-      const mergedList = Array.from(resultMap.values()).sort((a, b) => {
-        const tA = new Date(a.lastUpdated || a.matchDate || 0).getTime();
-        const tB = new Date(b.lastUpdated || b.matchDate || 0).getTime();
-        return tB - tA;
-      });
-
-      localStorage.setItem(ALL_KEY, JSON.stringify(mergedList));
-
-      // Atualiza ou limpa a súmula ativa para refletir o status mais recente da nuvem
-      const activeRaw = localStorage.getItem(ACTIVE_KEY);
-      if (activeRaw) {
+      const inMem = getInMemorySumulas();
+      let localList: SumulaData[] = inMem || peladaSumulasRef.current || [];
+      if (localList.length === 0) {
         try {
-          const activeLocal: SumulaData = JSON.parse(activeRaw);
-          if (!resultMap.has(activeLocal.id)) {
-            const nextActive = mergedList.find((s) => s.status === 'em_andamento') || mergedList[0];
-            if (nextActive) {
-              localStorage.setItem(ACTIVE_KEY, JSON.stringify(nextActive));
-            } else {
-              localStorage.removeItem(ACTIVE_KEY);
-            }
-          } else {
-            localStorage.setItem(ACTIVE_KEY, JSON.stringify(resultMap.get(activeLocal.id)));
-          }
+          const raw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
+          if (raw) localList = JSON.parse(raw);
         } catch {}
-      } else if (mergedList.length > 0) {
-        const newest = mergedList.find((s) => s.status === 'em_andamento') || mergedList[0];
-        localStorage.setItem(ACTIVE_KEY, JSON.stringify(newest));
       }
 
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('futplay_sumulas_changed', {
-            detail: { count: mergedList.length },
-          })
-        );
+      const mergedList = mergeRemoteAndLocalSumulas(remoteSumulas, localList, (loc) => {
+        supabaseService.savePeladaSumula(loc).catch(() => {});
+      });
+      const nextActive = mergedList.find((s) => s.status === 'em_andamento') || mergedList[0] || null;
+      const savedList = saveSumulasToCache(mergedList, { activeSumula: nextActive });
+      setPeladaSumulas(savedList);
+
+      // Mantém também a foto de Super Capas em sincronia para o time do usuário logado
+      const activeUser = state.users.find((u) => u.id === currentUserId);
+      const activeProfile = state.profiles.find((p) => p.userId === currentUserId || p.id === currentUserId);
+      const activeTeamNorm = (activeUser?.teamName || activeProfile?.teamName || '').trim().toLowerCase();
+      const latestTeamPhotoSumula = savedList.find(
+        (s) =>
+          Boolean(s.superCapasPhotoUrl) &&
+          (!activeTeamNorm || (s.teamName || '').trim().toLowerCase() === activeTeamNorm)
+      );
+      if (latestTeamPhotoSumula?.superCapasPhotoUrl) {
+        safeLocalStorageSet(SUPER_CAPAS_PHOTO_STORAGE_KEY, latestTeamPhotoSumula.superCapasPhotoUrl);
       }
-      return mergedList;
+
+      return savedList;
     } catch (err) {
       console.warn('Erro ao sincronizar súmulas com o armazenamento local:', err);
       return null;
     }
   };
 
-  // Salva o estado no localStorage sem duplicar escudos base64 nem estourar o limite de 5 MB
+  // Salva apenas dados leves no localStorage (~100 KB), mantendo fotos/escudos base64 no IndexedDB
+  // para nunca estourar a cota de 5 MB e impedir sincronização de súmulas e Super Capas.
   const persistLeagueStateSafely = (nextState: LeagueState) => {
     try {
       const slimForStorage: LeagueState = {
         ...nextState,
-        // Escudos já ficam 1x por time em futplay_team_crests_v1 (restaurados em getInitialState)
         users: (nextState.users || []).map((u) =>
           u.teamCrestUrl && u.teamCrestUrl.startsWith('data:')
             ? { ...u, teamCrestUrl: undefined }
             : u
         ),
-        profiles: (nextState.profiles || []).map((p) =>
-          p.teamCrestUrl && p.teamCrestUrl.startsWith('data:')
-            ? { ...p, teamCrestUrl: undefined }
-            : p
-        ),
-        // Mantém no máximo 150 logs em cache local (o histórico completo fica no Supabase)
-        auditLogs: (nextState.auditLogs || []).slice(0, 150),
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(slimForStorage));
-    } catch {
-      // Se ainda exceder a cota do navegador (muitas fotos base64), salva sem os avatares
-      // (as fotos continuam em memória e recarregam do Supabase ao abrir o app)
-      try {
-        const ultraSlim: LeagueState = {
-          ...nextState,
-          users: (nextState.users || []).map((u) => ({ ...u, teamCrestUrl: undefined })),
-          profiles: (nextState.profiles || []).map((p) => ({
+        profiles: (nextState.profiles || []).map((p) => {
+          const stripCrest = p.teamCrestUrl && p.teamCrestUrl.startsWith('data:');
+          const stripAvatar = p.avatarUrl && p.avatarUrl.startsWith('data:');
+          if (!stripCrest && !stripAvatar) return p;
+          return {
             ...p,
-            teamCrestUrl: undefined,
-            avatarUrl: p.avatarUrl && p.avatarUrl.startsWith('data:') ? undefined : p.avatarUrl,
-          })),
-          auditLogs: (nextState.auditLogs || []).slice(0, 80),
+            teamCrestUrl: stripCrest ? undefined : p.teamCrestUrl,
+            avatarUrl: stripAvatar ? undefined : p.avatarUrl,
+          };
+        }),
+        auditLogs: (nextState.auditLogs || []).slice(0, 120),
+      };
+      if (!safeLocalStorageSet(STORAGE_KEY, JSON.stringify(slimForStorage))) {
+        const ultraSlim: LeagueState = {
+          ...slimForStorage,
+          auditLogs: (nextState.auditLogs || []).slice(0, 40),
         };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(ultraSlim));
-      } catch {}
-    }
+        safeLocalStorageSet(STORAGE_KEY, JSON.stringify(ultraSlim));
+      }
+    } catch {}
   };
 
-  // Fotos de perfil são baixadas em segundo plano, em pares, atualizando a tela progressivamente.
-  // v2 invalida caches antigos que marcaram falhas de rede como "sem foto" (|0).
+  // Fotos de perfil são armazenadas em IndexedDB e baixadas em segundo plano quando ausentes.
   const AVATAR_SYNC_KEY = 'futplay_avatar_sync_v2';
   const isLoadingAvatarsRef = useRef<boolean>(false);
   const pendingAvatarSyncRef = useRef<{
@@ -1177,13 +1225,29 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         tracked = JSON.parse(localStorage.getItem(AVATAR_SYNC_KEY) || '{}') || {};
       } catch {}
 
+      const idbAvatars = await loadAvatarsFromIndexedDb();
       const currentProfiles = mergedSnapshot || state.profiles;
       const localById = new Map(currentProfiles.map((p) => [p.id, p]));
       const myProf = currentProfiles.find((p) => p.userId === currentUserId || p.id === currentUserId);
       const myTeamNorm = (myProf?.teamName || '').trim().toLowerCase();
 
+      // Restaura rapidamente qualquer avatar já salvo no IndexedDB para o snapshot atual
+      if (Object.keys(idbAvatars).length > 0) {
+        setState((prev) => {
+          let changed = false;
+          const nextProfiles = prev.profiles.map((p) => {
+            if (!p.avatarUrl && idbAvatars[p.id]) {
+              changed = true;
+              return { ...p, avatarUrl: idbAvatars[p.id] };
+            }
+            return p;
+          });
+          return changed ? { ...prev, profiles: nextProfiles } : prev;
+        });
+      }
+
       const pending = remoteProfiles.filter((rp) => {
-        const localHasAvatar = Boolean(localById.get(rp.id)?.avatarUrl);
+        const localHasAvatar = Boolean(localById.get(rp.id)?.avatarUrl || idbAvatars[rp.id]);
         const mark = tracked[rp.id];
         if (!mark) return true;
         const [markedAt, hadAvatar] = mark.split('|');
@@ -1207,26 +1271,20 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       await supabaseService.getProfileAvatars(
         pending.map((p) => p.id),
         (chunkAvatars, chunkSucceededIds) => {
-          // Só marca no cache os IDs cujo lote realmente respondeu sem erro
           chunkSucceededIds.forEach((id) => {
             const rp = remoteById.get(id);
             tracked[id] = `${rp?.updatedAt || ''}|${chunkAvatars[id] ? '1' : '0'}`;
           });
-          try {
-            localStorage.setItem(AVATAR_SYNC_KEY, JSON.stringify(tracked));
-          } catch {}
+          safeLocalStorageSet(AVATAR_SYNC_KEY, JSON.stringify(tracked));
 
           if (Object.keys(chunkAvatars).length === 0) return;
-          setState((prev) => {
-            const next = {
-              ...prev,
-              profiles: prev.profiles.map((p) =>
-                chunkAvatars[p.id] ? { ...p, avatarUrl: chunkAvatars[p.id] } : p
-              ),
-            };
-            persistLeagueStateSafely(next);
-            return next;
-          });
+          void saveAvatarsToIndexedDb(chunkAvatars);
+          setState((prev) => ({
+            ...prev,
+            profiles: prev.profiles.map((p) =>
+              chunkAvatars[p.id] ? { ...p, avatarUrl: chunkAvatars[p.id] } : p
+            ),
+          }));
         }
       );
     } catch (err) {
@@ -1953,39 +2011,25 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         { event: '*', schema: 'public', table: 'pelada_sumulas' },
         (payload) => {
           try {
-            const ALL_KEY = 'futplay_todas_sumulas_peladas_v1';
-            const ACTIVE_KEY = 'futplay_sumula_pelada_ativa_v1';
-            const raw = localStorage.getItem(ALL_KEY);
-            let list: SumulaData[] = raw ? JSON.parse(raw) : [];
+            let list: SumulaData[] = [...(getInMemorySumulas() || peladaSumulasRef.current || [])];
+            if (list.length === 0) {
+              try {
+                const raw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
+                if (raw) list = JSON.parse(raw);
+              } catch {}
+            }
 
             if (payload.eventType === 'DELETE') {
               const deletedId = (payload.old as { id?: string })?.id;
               if (!deletedId) return;
 
               list = list.filter((s) => s.id !== deletedId);
-              localStorage.setItem(ALL_KEY, JSON.stringify(list));
-
-              const activeRaw = localStorage.getItem(ACTIVE_KEY);
-              if (activeRaw) {
-                try {
-                  const active: SumulaData = JSON.parse(activeRaw);
-                  if (active.id === deletedId) {
-                    if (list.length > 0) {
-                      localStorage.setItem(ACTIVE_KEY, JSON.stringify(list[0]));
-                    } else {
-                      localStorage.removeItem(ACTIVE_KEY);
-                    }
-                  }
-                } catch {}
-              }
-
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('futplay_sumulas_changed', {
-                    detail: { deletedId, count: list.length },
-                  })
-                );
-              }
+              const nextActive = list.find((s) => s.status === 'em_andamento') || list[0] || null;
+              const saved = saveSumulasToCache(list, {
+                activeSumula: nextActive,
+                deletedId,
+              });
+              setPeladaSumulas(saved);
             } else if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
               const newRow = payload.new as { data?: unknown; id?: string; status?: string; team_name?: string };
 
@@ -2136,24 +2180,13 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
                 } else {
                   list.unshift(updatedSumula);
                 }
-                localStorage.setItem(ALL_KEY, JSON.stringify(list));
-
-                const activeRaw = localStorage.getItem(ACTIVE_KEY);
-                if (activeRaw) {
-                  try {
-                    const active: SumulaData = JSON.parse(activeRaw);
-                    if (active.id === updatedSumula.id) {
-                      localStorage.setItem(ACTIVE_KEY, JSON.stringify(updatedSumula));
-                    }
-                  } catch {}
-                }
-
-                if (typeof window !== 'undefined') {
-                  window.dispatchEvent(
-                    new CustomEvent('futplay_sumulas_changed', {
-                      detail: { savedId: updatedSumula.id, count: list.length },
-                    })
-                  );
+                const saved = saveSumulasToCache(list, {
+                  activeSumula: updatedSumula,
+                  savedId: updatedSumula.id,
+                });
+                setPeladaSumulas(saved);
+                if (updatedSumula.superCapasPhotoUrl) {
+                  safeLocalStorageSet(SUPER_CAPAS_PHOTO_STORAGE_KEY, updatedSumula.superCapasPhotoUrl);
                 }
               }
             }
@@ -3247,6 +3280,10 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         ? params.avatarUrl
         : currentPlayerProfile.avatarUrl;
 
+    if (finalAvatar && finalAvatar.startsWith('data:')) {
+      void saveAvatarsToIndexedDb({ [currentPlayerProfile.id]: finalAvatar });
+    }
+
     const profLog: AuditLog = {
       id: `audit-prof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       actorUserId: currentUser.id,
@@ -3535,11 +3572,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         auditLogs: [syncAuditLogToCloud(delLog), ...(prev.auditLogs || [])],
       };
 
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-      } catch {
-        // Ignore
-      }
+      persistLeagueStateSafely(nextState);
 
       return nextState;
     });
@@ -5025,27 +5058,28 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
       lastUpdated: new Date().toISOString(),
     };
 
-    // Salva no localStorage de todas as súmulas
+    // Salva em memória, IndexedDB e localStorage de forma resiliente
+    let allLocalSumulasForRebuild: SumulaData[] = [finalized];
     try {
-      const ALL_KEY = 'futplay_todas_sumulas_peladas_v1';
-      const ACTIVE_KEY = 'futplay_sumula_pelada_ativa_v1';
-      const raw = localStorage.getItem(ALL_KEY);
-      let list: SumulaData[] = raw ? JSON.parse(raw) : [];
-      const idx = list.findIndex((s) => s.id === finalized.id);
+      const currentList = [...(getInMemorySumulas() || peladaSumulasRef.current || [])];
+      if (currentList.length === 0) {
+        const raw = localStorage.getItem(ALL_SUMULAS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) currentList.push(...parsed);
+        }
+      }
+      const idx = currentList.findIndex((s) => s.id === finalized.id);
       if (idx >= 0) {
-        list[idx] = finalized;
+        currentList[idx] = finalized;
       } else {
-        list = [finalized, ...list];
+        currentList.unshift(finalized);
       }
-      localStorage.setItem(ALL_KEY, JSON.stringify(list));
-      localStorage.setItem(ACTIVE_KEY, JSON.stringify(finalized));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('futplay_sumulas_changed', {
-            detail: { savedId: finalized.id, count: list.length },
-          })
-        );
-      }
+      allLocalSumulasForRebuild = saveSumulasToCache(currentList, {
+        activeSumula: finalized,
+        savedId: finalized.id,
+      });
+      setPeladaSumulas(allLocalSumulasForRebuild);
     } catch (e) {
       console.warn('Erro ao persistir súmula finalizada:', e);
     }
@@ -5096,16 +5130,6 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
 
     // 5. Recalcula SeasonEntries de forma 100% idempotente a partir de todas as súmulas finalizadas
     //    (evita somar em dobro caso uma súmula seja reaberta ou finalizada novamente)
-    let allLocalSumulasForRebuild: SumulaData[] = [finalized];
-    try {
-      const rawAll = localStorage.getItem('futplay_todas_sumulas_peladas_v1');
-      if (rawAll) {
-        const parsedAll = JSON.parse(rawAll);
-        if (Array.isArray(parsedAll) && parsedAll.length > 0) {
-          allLocalSumulasForRebuild = parsedAll;
-        }
-      }
-    } catch {}
 
     setState((prev) => {
       const updatedEntries = rebuildSeasonEntriesFromSumulas(
@@ -5499,9 +5523,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         auditLogs: updatedLogs,
       };
 
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {}
+      persistLeagueStateSafely(next);
 
       return next;
     });
@@ -5598,6 +5620,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         toggleMonthlyPayment,
         updateMonthlyConfig,
         finalizePeladaSumula,
+        peladaSumulas,
         addTeamTransaction,
         deleteTeamTransaction,
         refreshTeamTransactions,
@@ -5609,6 +5632,7 @@ export const LeagueProvider: React.FC<{ children: React.ReactNode }> = ({
         playerAdjustments: state.playerAdjustments || [],
   }), [
     state,
+    peladaSumulas,
     athleteProfiles,
     athleteSeasonEntries,
     currentUser,

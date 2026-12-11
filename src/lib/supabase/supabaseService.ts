@@ -42,6 +42,15 @@ const USER_LIGHT_COLUMNS =
 const TEAM_CREST_TTL_MS = 10 * 60 * 1000;
 const teamCrestCache = new Map<string, { url: string | undefined; fetchedAt: number }>();
 
+// Deduplicação de chamadas simultâneas/imediatas de getPeladaSumulas (evita baixar súmulas 2x na abertura do app)
+const SUMULAS_SHORT_CACHE_TTL_MS = 3000;
+let sumulasInFlightPromise: Promise<SumulaData[] | null> | null = null;
+let sumulasShortCache: { data: SumulaData[]; fetchedAt: number } | null = null;
+
+function invalidateSumulasShortCache() {
+  sumulasShortCache = null;
+}
+
 let monthlyLedgerWriteQueue: Promise<boolean> = Promise.resolve(true);
 let financialLedgerWriteQueue: Promise<boolean> = Promise.resolve(true);
 let auditLedgerWriteQueue: Promise<boolean> = Promise.resolve(true);
@@ -179,7 +188,7 @@ export const supabaseService = {
       if (isUuid) {
         const res = await supabase
           .from('users')
-          .select('*')
+          .select(USER_LIGHT_COLUMNS)
           .eq('id', trimmed)
           .limit(1)
           .maybeSingle();
@@ -187,7 +196,7 @@ export const supabaseService = {
       } else if (isEmail) {
         const res = await supabase
           .from('users')
-          .select('*')
+          .select(USER_LIGHT_COLUMNS)
           .ilike('email', trimmed)
           .limit(1)
           .maybeSingle();
@@ -204,7 +213,7 @@ export const supabaseService = {
 
         const res = await supabase
           .from('users')
-          .select('*')
+          .select(USER_LIGHT_COLUMNS)
           .or(orFilter)
           .limit(1)
           .maybeSingle();
@@ -212,7 +221,7 @@ export const supabaseService = {
         if (res.error) {
           const fallbackRes = await supabase
             .from('users')
-            .select('*')
+            .select(USER_LIGHT_COLUMNS)
             .ilike('email', `${digits}@%`)
             .limit(1)
             .maybeSingle();
@@ -225,7 +234,7 @@ export const supabaseService = {
         if (!data && trimmed) {
           const maskRes = await supabase
             .from('users')
-            .select('*')
+            .select(USER_LIGHT_COLUMNS)
             .eq('whatsapp_number', identifier.trim())
             .limit(1)
             .maybeSingle();
@@ -245,7 +254,7 @@ export const supabaseService = {
         if (profMatch?.user_id) {
           const { data: uData } = await supabase
             .from('users')
-            .select('*')
+            .select(USER_LIGHT_COLUMNS)
             .eq('id', profMatch.user_id)
             .limit(1)
             .maybeSingle();
@@ -269,12 +278,25 @@ export const supabaseService = {
       );
       const isCompleted = isOwner || hasTeam || userRole === 'admin';
 
+      // 2. Busca perfil de atleta vinculado (sem duplicar team_crest_url em base64; escudo é resolvido 1x por time)
+      const { data: pData } = await supabase
+        .from('player_profiles')
+        .select(`${PROFILE_LIGHT_COLUMNS}, avatar_path`)
+        .eq('user_id', data.id)
+        .limit(1)
+        .maybeSingle();
+
+      const resolvedTeamName = (pData?.team_name || data.team_name || '').trim();
+      const resolvedTeamCrest = resolvedTeamName
+        ? await this.getTeamCrest(resolvedTeamName)
+        : undefined;
+
       const user: User = {
         id: data.id,
         email: data.email,
         whatsappNumber: data.whatsapp_number || undefined,
         teamName: data.team_name || undefined,
-        teamCrestUrl: data.team_crest_url || undefined,
+        teamCrestUrl: resolvedTeamCrest,
         teamCity: data.team_city || undefined,
         teamModality: data.team_modality || undefined,
         teamInviteCode: data.team_invite_code || undefined,
@@ -286,14 +308,6 @@ export const supabaseService = {
         onboardingStep: isCompleted ? 4 : 1,
       };
 
-      // 2. Busca perfil de atleta vinculado
-      const { data: pData } = await supabase
-        .from('player_profiles')
-        .select('*')
-        .eq('user_id', data.id)
-        .limit(1)
-        .maybeSingle();
-
       let profile: PlayerProfile | undefined = undefined;
       // Contas de administradores não possuem perfil de atleta e não participam de jogos
       if (pData && user.role !== 'admin' && user.email.toLowerCase() !== 'futplaylite@gmail.com') {
@@ -304,7 +318,7 @@ export const supabaseService = {
           displayName: pData.display_name,
           avatarUrl: pData.avatar_path || undefined,
           teamName: pData.team_name || data.team_name || undefined,
-          teamCrestUrl: pData.team_crest_url || data.team_crest_url || undefined,
+          teamCrestUrl: resolvedTeamCrest,
           teamCity: pData.team_city || data.team_city || undefined,
           teamModality: pData.team_modality || data.team_modality || undefined,
           teamInviteCode: pData.team_invite_code || data.team_invite_code || undefined,
@@ -424,7 +438,7 @@ export const supabaseService = {
         if (isEmail) {
           const { data: u } = await supabase
             .from('users')
-            .select('*')
+            .select('id, password_hash')
             .ilike('email', trimmed)
             .limit(1)
             .maybeSingle();
@@ -432,7 +446,7 @@ export const supabaseService = {
         } else if (digits.length >= 8) {
           const { data: u } = await supabase
             .from('users')
-            .select('*')
+            .select('id, password_hash')
             .or(`whatsapp_number.eq.${digits},whatsapp_number.ilike.%${digits.slice(-8)},email.ilike.%${digits}%`)
             .limit(1)
             .maybeSingle();
@@ -670,6 +684,15 @@ export const supabaseService = {
           ? params.user.role
           : 'player';
 
+      const targetTeamName = (params.user.teamName || params.profile.teamName || '').trim();
+      const isCreatorOwner = Boolean(params.user.isTeamOwner || params.profile.isTeamOwner);
+      const crestInput = params.user.teamCrestUrl || params.profile.teamCrestUrl;
+      let shouldStoreCrestCopy = Boolean(crestInput && isCreatorOwner);
+      if (crestInput && !shouldStoreCrestCopy && targetTeamName) {
+        const existingCrest = await this.getTeamCrest(targetTeamName);
+        shouldStoreCrestCopy = !existingCrest;
+      }
+
       const userPayloadFull: Record<string, any> = {
         id: finalUserId,
         email: userEmail,
@@ -678,11 +701,11 @@ export const supabaseService = {
         status: params.user.status || 'ativa',
         updated_at: new Date().toISOString(),
       };
-      if (params.user.teamName || params.profile.teamName) {
-        userPayloadFull.team_name = params.user.teamName || params.profile.teamName;
+      if (targetTeamName) {
+        userPayloadFull.team_name = targetTeamName;
       }
-      if (params.user.teamCrestUrl || params.profile.teamCrestUrl) {
-        userPayloadFull.team_crest_url = params.user.teamCrestUrl || params.profile.teamCrestUrl;
+      if (shouldStoreCrestCopy && crestInput) {
+        userPayloadFull.team_crest_url = crestInput;
       }
       if (params.user.teamCity || params.profile.teamCity) {
         userPayloadFull.team_city = params.user.teamCity || params.profile.teamCity;
@@ -774,8 +797,8 @@ export const supabaseService = {
       if (params.profile.teamName || params.user.teamName) {
         profilePayloadFull.team_name = params.profile.teamName || params.user.teamName;
       }
-      if (params.profile.teamCrestUrl || params.user.teamCrestUrl) {
-        profilePayloadFull.team_crest_url = params.profile.teamCrestUrl || params.user.teamCrestUrl;
+      if (shouldStoreCrestCopy && crestInput) {
+        profilePayloadFull.team_crest_url = crestInput;
       }
       if (params.profile.teamCity || params.user.teamCity) {
         profilePayloadFull.team_city = params.profile.teamCity || params.user.teamCity;
@@ -2441,6 +2464,7 @@ export const supabaseService = {
       };
 
       const { error } = await supabase.from('pelada_sumulas').upsert(payload, { onConflict: 'id' });
+      invalidateSumulasShortCache();
 
       if (error) {
         console.warn('Erro ao salvar súmula no Supabase:', error);
@@ -2470,6 +2494,7 @@ export const supabaseService = {
       });
 
       if (!error) {
+        invalidateSumulasShortCache();
         return { success: true };
       }
 
@@ -2524,6 +2549,7 @@ export const supabaseService = {
         return { success: false, error: `Falha ao reabrir súmula no banco: ${updateErr.message}` };
       }
 
+      invalidateSumulasShortCache();
       return { success: true };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -2534,38 +2560,56 @@ export const supabaseService = {
    * Busca todas as súmulas de partidas reais no Supabase ordenadas pela mais recente.
    * Filtra estritamente status esportivos: em_andamento e finalizada.
    */
-  async getPeladaSumulas(): Promise<SumulaData[] | null> {
+  async getPeladaSumulas(forceRefresh = false): Promise<SumulaData[] | null> {
     if (!isSupabaseConfigured() || !supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('pelada_sumulas')
-        .select('*')
-        .in('status', ['em_andamento', 'finalizada', 'cancelada'])
-        .order('last_updated', { ascending: false });
-
-      if (error || !data) {
-        console.warn('Erro ao buscar súmulas do Supabase:', error);
-        return null;
-      }
-
-      return data.map((row) => {
-        const full = (row.data as unknown as SumulaData) || ({} as SumulaData);
-        return {
-          ...full,
-          id: row.id || full.id,
-          teamName: row.team_name || full.teamName,
-          status: (row.status as 'em_andamento' | 'finalizada') || full.status || 'em_andamento',
-          matchDate: row.match_date || full.matchDate,
-          startTime: row.start_time || full.startTime,
-          createdByUserId: row.created_by_user_id || full.createdByUserId,
-          createdByName: row.created_by_name || full.createdByName,
-          lastUpdated: row.last_updated || full.lastUpdated || new Date().toISOString(),
-        };
-      });
-    } catch (err) {
-      console.warn('Exceção ao buscar súmulas do Supabase:', err);
-      return null;
+    const nowMs = Date.now();
+    if (!forceRefresh && sumulasShortCache && nowMs - sumulasShortCache.fetchedAt < SUMULAS_SHORT_CACHE_TTL_MS) {
+      return sumulasShortCache.data;
     }
+    if (!forceRefresh && sumulasInFlightPromise) {
+      return sumulasInFlightPromise;
+    }
+
+    const fetchPromise = (async (): Promise<SumulaData[] | null> => {
+      try {
+        const { data, error } = await supabase!
+          .from('pelada_sumulas')
+          .select('*')
+          .in('status', ['em_andamento', 'finalizada', 'cancelada'])
+          .order('last_updated', { ascending: false });
+
+        if (error || !data) {
+          console.warn('Erro ao buscar súmulas do Supabase:', error);
+          return null;
+        }
+
+        const mapped = data.map((row) => {
+          const full = (row.data as unknown as SumulaData) || ({} as SumulaData);
+          return {
+            ...full,
+            id: row.id || full.id,
+            teamName: row.team_name || full.teamName,
+            status: (row.status as 'em_andamento' | 'finalizada') || full.status || 'em_andamento',
+            matchDate: row.match_date || full.matchDate,
+            startTime: row.start_time || full.startTime,
+            createdByUserId: row.created_by_user_id || full.createdByUserId,
+            createdByName: row.created_by_name || full.createdByName,
+            lastUpdated: row.last_updated || full.lastUpdated || new Date().toISOString(),
+          };
+        });
+
+        sumulasShortCache = { data: mapped, fetchedAt: Date.now() };
+        return mapped;
+      } catch (err) {
+        console.warn('Exceção ao buscar súmulas do Supabase:', err);
+        return null;
+      } finally {
+        sumulasInFlightPromise = null;
+      }
+    })();
+
+    sumulasInFlightPromise = fetchPromise;
+    return fetchPromise;
   },
 
   /**
@@ -2610,6 +2654,7 @@ export const supabaseService = {
         .from('pelada_sumulas')
         .delete()
         .eq('id', sumulaId);
+      invalidateSumulasShortCache();
 
       if (error) {
         console.warn('Erro ao excluir súmula no Supabase:', error);
@@ -3029,11 +3074,11 @@ export const supabaseService = {
         const combined = [log, ...existingList.filter((item) => item && item.id !== log.id)];
         const updatedList = combined
           .filter((item, idx) => {
-            if (idx < 500) return true;
+            if (idx < 300) return true;
             const itemAgeMs = nowMs - new Date(item.createdAt || 0).getTime();
             return itemAgeMs <= minRetentionMs;
           })
-          .slice(0, 5000);
+          .slice(0, 600);
 
         const { error: fallbackErr } = await supabase.from('pelada_sumulas').upsert(
           {
