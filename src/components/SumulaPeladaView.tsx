@@ -307,44 +307,61 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
   const [showFinalizeModal, setShowFinalizeModal] = useState<boolean>(false);
   const [showReopenModal, setShowReopenModal] = useState<boolean>(false);
   const [reopenReason, setReopenReason] = useState<string>('');
+  const [reopenError, setReopenError] = useState<string | null>(null);
   const [isReopening, setIsReopening] = useState<boolean>(false);
 
   const handleReopenSumula = async (e: React.FormEvent) => {
     e.preventDefault();
+    setReopenError(null);
+    if (!isCoachOrAdmin) {
+      const msg = 'Apenas o treinador do time ou admin da liga podem reabrir a súmula.';
+      setReopenError(msg);
+      notify('error', 'Operação Não Autorizada', msg);
+      return;
+    }
     if (reopenReason.trim().length < 5) {
-      notify('error', 'Justificativa Obrigatória', 'Informe uma justificativa de no mínimo 5 caracteres para reabrir a súmula.');
+      const msg = 'Informe uma justificativa de no mínimo 5 caracteres para reabrir a súmula.';
+      setReopenError(msg);
+      notify('error', 'Justificativa Obrigatória', msg);
       return;
     }
     setIsReopening(true);
     try {
-      const res = await supabaseService.reopenPeladaSumula(sumula.id, reopenReason.trim());
+      const trimmedReason = reopenReason.trim();
+      const res = await supabaseService.reopenPeladaSumula(sumula.id, trimmedReason);
       if (!res.success) {
         setIsReopening(false);
-        notify('error', 'Operação Não Autorizada', res.error || 'Apenas o treinador do time ou admin da liga podem reabrir a súmula.');
+        const errMsg = res.error || 'Apenas o treinador do time ou admin da liga podem reabrir a súmula.';
+        setReopenError(errMsg);
+        notify('error', 'Erro ao Reabrir Súmula', errMsg);
         return;
       }
-      setIsReopening(false);
-      setShowReopenModal(false);
       const reopened: SumulaData = {
         ...sumula,
         status: 'em_andamento',
         lastUpdated: new Date().toISOString(),
       };
+      await supabaseService.savePeladaSumula(reopened, { allowReopen: true }).catch(() => {});
       isApplyingRemoteRef.current = true;
       setSumula(reopened);
-      // Atualiza cache local sem bloqueio de downgrade, pois a reabertura já foi autorizada no servidor
+      // Atualiza cache local sem bloqueio de downgrade, pois a reabertura já foi concluída no servidor
       saveSumulaToList(reopened, false, false);
-      supabaseService.savePeladaSumula(reopened, { allowReopen: true }).catch(() => {});
+      setIsReopening(false);
+      setShowReopenModal(false);
+      setReopenReason('');
+      setReopenError(null);
       recordAuditLog({
         actionType: 'SUMULA_PELADA_REABERTA',
         entityType: 'pelada_sumulas',
         entityId: sumula.id,
-        reason: `Súmula "${sumula.teamName || sumula.matchDate || sumula.id}" reaberta. Motivo: ${reopenReason.trim()}.`,
+        reason: `Súmula "${sumula.teamName || sumula.matchDate || sumula.id}" reaberta. Motivo: ${trimmedReason}.`,
       });
       notify('success', 'Súmula Reaberta', 'A súmula foi reaberta com registro de auditoria e retornou ao modo de edição.');
     } catch (err) {
       setIsReopening(false);
-      notify('error', 'Erro ao Reabrir Súmula', err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setReopenError(errMsg);
+      notify('error', 'Erro ao Reabrir Súmula', errMsg);
     }
   };
   const isDeletedRef = useRef<boolean>(false);
@@ -1400,7 +1417,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
               {isCoachOrAdmin && (
                 <button
                   type="button"
-                  onClick={() => setShowReopenModal(true)}
+                  onClick={() => {
+                    setReopenError(null);
+                    setShowReopenModal(true);
+                  }}
                   className="flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] px-2.5 py-1.5 transition active:scale-95 cursor-pointer shadow-xs"
                   title="Solicitar Reabertura Auditada"
                 >
@@ -2521,11 +2541,20 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                 rows={3}
                 required
                 value={reopenReason}
-                onChange={(e) => setReopenReason(e.target.value)}
+                onChange={(e) => {
+                  setReopenReason(e.target.value);
+                  if (reopenError) setReopenError(null);
+                }}
                 placeholder="Ex: Correção de gol atribuído a jogador incorreto no segundo tempo..."
                 className="w-full rounded-xl border border-slate-300 p-2.5 text-xs text-slate-800 focus:border-amber-600 focus:ring-1 focus:ring-amber-600 outline-none resize-none"
               />
             </div>
+
+            {reopenError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700 leading-relaxed">
+                {reopenError}
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
@@ -2534,6 +2563,7 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                 onClick={() => {
                   setShowReopenModal(false);
                   setReopenReason('');
+                  setReopenError(null);
                 }}
                 className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 active:scale-95 transition disabled:opacity-50"
               >

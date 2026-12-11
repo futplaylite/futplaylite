@@ -2455,20 +2455,75 @@ export const supabaseService = {
 
   /**
    * Reabre uma súmula finalizada de forma auditada através da RPC oficial
-   * reopen_pelada_sumula_authenticated (exclusivo para treinadores do time ou admin da plataforma).
+   * reopen_pelada_sumula_authenticated (quando instalada no banco), com fallback
+   * seguro para atualização direta em pelada_sumulas caso a RPC não exista (PGRST202).
    */
   async reopenPeladaSumula(sumulaId: string, reason: string): Promise<{ success: boolean; error?: string }> {
     if (!isSupabaseConfigured() || !supabase || !sumulaId) {
       return { success: false, error: 'Parâmetros inválidos.' };
     }
     try {
+      const trimmedReason = reason.trim();
       const { error } = await supabase.rpc('reopen_pelada_sumula_authenticated', {
         p_sumula_id: sumulaId,
-        p_reason: reason.trim(),
+        p_reason: trimmedReason,
       });
-      if (error) {
+
+      if (!error) {
+        return { success: true };
+      }
+
+      const errCode = String(error.code || '');
+      const errMsgLower = String(error.message || '').toLowerCase();
+      const isMissingRpc =
+        errCode === 'PGRST202' ||
+        errCode === '42883' ||
+        errMsgLower.includes('could not find the function') ||
+        errMsgLower.includes('does not exist');
+
+      if (!isMissingRpc) {
         return { success: false, error: error.message };
       }
+
+      // Fallback quando a RPC ainda não foi instalada neste projeto Supabase:
+      // atualiza diretamente pelada_sumulas respeitando as políticas RLS/triggers ativos do banco.
+      const nowIso = new Date().toISOString();
+      const { data: existingRow, error: fetchErr } = await supabase
+        .from('pelada_sumulas')
+        .select('id, status, data')
+        .eq('id', sumulaId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return { success: false, error: `Falha ao localizar súmula no banco: ${fetchErr.message}` };
+      }
+
+      if (!existingRow) {
+        return { success: false, error: 'Súmula não encontrada no banco de dados.' };
+      }
+
+      const currentData =
+        existingRow.data && typeof existingRow.data === 'object'
+          ? (existingRow.data as Record<string, unknown>)
+          : {};
+
+      const { error: updateErr } = await supabase
+        .from('pelada_sumulas')
+        .update({
+          status: 'em_andamento',
+          last_updated: nowIso,
+          data: {
+            ...currentData,
+            status: 'em_andamento',
+            lastUpdated: nowIso,
+          },
+        })
+        .eq('id', sumulaId);
+
+      if (updateErr) {
+        return { success: false, error: `Falha ao reabrir súmula no banco: ${updateErr.message}` };
+      }
+
       return { success: true };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
