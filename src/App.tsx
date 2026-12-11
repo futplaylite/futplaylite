@@ -271,6 +271,23 @@ const MainMobileShell: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // Mantém a cor da barra de status (iOS/Android) sincronizada com a tela ativa
+  useEffect(() => {
+    try {
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (!metaTheme) return;
+      if (!isCloudSyncReady || !isSplashFinished) {
+        metaTheme.setAttribute('content', '#050B18');
+      } else if (!isAuthenticated || !currentUser.id) {
+        metaTheme.setAttribute('content', '#F1F5F9');
+      } else if (sumulaStopwatch.isActive) {
+        metaTheme.setAttribute('content', '#0F172A');
+      } else {
+        metaTheme.setAttribute('content', '#FFFFFF');
+      }
+    } catch {}
+  }, [isCloudSyncReady, isSplashFinished, isAuthenticated, currentUser.id, sumulaStopwatch.isActive]);
+
   // 0. TELA DE CARREGAMENTO DA NUVEM: Animação visual real e sincronização completa da liga
   if (!isCloudSyncReady || !isSplashFinished) {
     return (
@@ -331,10 +348,10 @@ const MainMobileShell: React.FC = () => {
       <div className="mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-slate-50">
         {/* Cabeçalho Principal do App */}
         <header
-          className={`sticky top-0 z-50 transition-colors duration-200 ${
+          className={`sticky top-0 z-50 safe-header transition-colors duration-200 ${
             sumulaStopwatch.isActive
-              ? 'border-b border-slate-800 bg-slate-900 text-white px-3 py-2.5 sm:py-3 shadow-lg'
-              : 'border-b border-slate-200 bg-white/95 backdrop-blur-md px-4 py-2.5'
+              ? 'border-b border-slate-800 bg-slate-900 text-white px-3 pb-2.5 sm:pb-3 shadow-lg'
+              : 'border-b border-slate-200 bg-white/95 backdrop-blur-md px-4 pb-2.5'
           }`}
         >
           {sumulaStopwatch.isActive ? (
@@ -606,7 +623,7 @@ const MainMobileShell: React.FC = () => {
         <PWAInstallBanner />
 
         {/* Conteúdo Principal */}
-        <main className="flex-1 px-4 pt-4 pb-24 space-y-4">
+        <main className="flex-1 px-4 pt-4 safe-main-pb space-y-4">
           <Suspense fallback={<ViewLoadingFallback />}>
             {showMonthlyFeesPage ? (
               <MonthlyFeesView onBack={() => setShowMonthlyFeesPage(false)} />
@@ -653,7 +670,7 @@ const MainMobileShell: React.FC = () => {
         </main>
 
         {/* Menu Inferior Fixo e Padrão (Sem transparência, sem mexer, sem contador) */}
-        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-40 w-full max-w-[430px] bg-white border-t border-slate-200 px-2 py-1.5 shadow-lg">
+        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-40 w-full max-w-[430px] bg-white border-t border-slate-200 px-2 pt-1.5 safe-bottom-nav shadow-lg">
           <div className={`grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-5'} gap-1`}>
             {[
               {

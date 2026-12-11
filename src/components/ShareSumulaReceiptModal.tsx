@@ -223,12 +223,12 @@ export const ShareSumulaReceiptModal: React.FC<ShareSumulaReceiptModalProps> = (
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 backdrop-blur-sm safe-modal-pad"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden rounded-3xl bg-slate-900 border border-slate-700/80 p-4 text-white shadow-2xl gap-3">
+      <div className="relative w-full max-w-md max-h-full flex flex-col overflow-hidden rounded-3xl bg-slate-900 border border-slate-700/80 p-4 text-white shadow-2xl gap-3">
         {/* Cabeçalho do Modal */}
         <div className="flex items-center justify-between border-b border-white/10 pb-2.5 shrink-0">
           <div className="flex items-center gap-2 min-w-0">

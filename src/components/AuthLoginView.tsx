@@ -1313,7 +1313,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
 
 
   return (
-    <div className="min-h-screen w-full bg-slate-100 text-slate-900 overflow-y-auto overflow-x-hidden flex flex-col items-center py-6 px-4">
+    <div className="min-h-dvh w-full bg-slate-100 text-slate-900 overflow-y-auto overflow-x-hidden flex flex-col items-center safe-screen-pad px-4">
       <div className="w-full max-w-[430px] flex flex-col gap-4 pb-16">
         {/* Banner de Instalação PWA */}
         <PWAInstallBanner />

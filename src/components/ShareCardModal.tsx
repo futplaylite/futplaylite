@@ -102,8 +102,8 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm animate-in fade-in">
-      <div className="relative flex max-h-[96dvh] w-full max-w-[400px] flex-col rounded-3xl border border-white/20 bg-slate-900 p-4 text-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 safe-modal-pad backdrop-blur-sm animate-in fade-in">
+      <div className="relative flex max-h-full w-full max-w-[400px] flex-col rounded-3xl border border-white/20 bg-slate-900 p-4 text-white shadow-2xl">
         {/* Topo do Modal */}
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2">

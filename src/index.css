@@ -44,3 +44,29 @@
 .animate-shimmer {
   animation: shimmer 1.8s infinite;
 }
+
+/* iOS Safe Area (Notch / Ilha Dinâmica / Barra de Gesto Inferior)
+   Em Android e Desktop env(safe-area-inset-*) vale 0px, mantendo o layout inalterado. */
+.safe-header {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.625rem);
+}
+
+.safe-bottom-nav {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.375rem);
+}
+
+.safe-main-pb {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
+}
+
+.safe-screen-pad {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 1.5rem);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
+}
+
+.safe-modal-pad {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+  padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem);
+  padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);
+}
