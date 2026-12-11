@@ -3,7 +3,42 @@ import { SumulaData } from '../../components/SumulaPeladaView';
 export interface SumulaReceiptImageData {
   sumula: SumulaData;
   teamName?: string;
+  teamCrestUrl?: string;
   venueName?: string;
+}
+
+function loadImageSafe(url?: string): Promise<HTMLImageElement | null> {
+  if (!url) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => resolve(null), 2500);
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  const scale = Math.min(w / img.width, h / img.height);
+  const drawW = img.width * scale;
+  const drawH = img.height * scale;
+  const dx = x + (w - drawW) / 2;
+  const dy = y + (h - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
 }
 
 export interface GeneratedSumulaReceipt {
@@ -90,11 +125,69 @@ export function createPdfBlobFromJpeg(
 export async function generateSumulaReceiptImage(
   data: SumulaReceiptImageData
 ): Promise<GeneratedSumulaReceipt> {
-  const { sumula, teamName = sumula.teamName || 'Pelada Oficial', venueName = 'Arena Society' } = data;
+  const {
+    sumula,
+    teamName = sumula.teamName || 'Pelada Oficial',
+    teamCrestUrl,
+    venueName = 'Arena Society',
+  } = data;
 
-  // Dimensões A4 em alta definição proporcionais ao conteúdo (1200 x 1540)
+  // Carrega a logo oficial do FutPlay Lite e o brasão do time em paralelo
+  const [futplayLogoImgPrimary, futplayLogoFallback, teamCrestImg] = await Promise.all([
+    loadImageSafe('/images/futplay-crest.png'),
+    loadImageSafe('/icon-192.png'),
+    loadImageSafe(teamCrestUrl),
+  ]);
+  const futplayLogoImg = futplayLogoImgPrimary || futplayLogoFallback;
+
+  // Consolida todos os confirmados (atletas + convidados da arrivalList + eventuais convidados escalados direto nos times)
+  const rawArrivals = sumula.arrivalList || [];
+  const confirmedMap = new Map<
+    string,
+    { playerName: string; isGoalkeeper?: boolean; isGuest?: boolean }
+  >();
+  rawArrivals.forEach((a) => {
+    if (!a.confirmed || !a.playerName?.trim()) return;
+    const key = a.playerName.trim().toUpperCase();
+    confirmedMap.set(key, {
+      playerName: a.playerName.trim(),
+      isGoalkeeper: Boolean(a.isGoalkeeper),
+      isGuest: Boolean(a.isGuest),
+    });
+  });
+
+  // Inclui também qualquer convidado/jogador escalado em algum time que ainda não esteja na arrivalList confirmada
+  const arrivalNameSet = new Set(
+    rawArrivals.map((a) => (a.playerName || '').trim().toUpperCase()).filter(Boolean)
+  );
+  Object.values(sumula.teamLineups || {}).forEach((lineup) => {
+    (lineup || []).forEach((item) => {
+      const key = (item.player || '').trim().toUpperCase();
+      if (!key || confirmedMap.has(key)) return;
+      const existingArrival = rawArrivals.find(
+        (a) => (a.playerName || '').trim().toUpperCase() === key
+      );
+      confirmedMap.set(key, {
+        playerName: item.player.trim(),
+        isGoalkeeper: Boolean(existingArrival?.isGoalkeeper),
+        isGuest: existingArrival ? Boolean(existingArrival.isGuest) : !arrivalNameSet.has(key),
+      });
+    });
+  });
+
+  const confirmedAthletes = Array.from(confirmedMap.values());
+  const confirmedCount = confirmedAthletes.length;
+  const totalArrivalsCount = Math.max(rawArrivals.length, confirmedCount);
+
+  // Calcula altura dinâmica para caber TODOS os presentes e convidados (sem cortar em 18)
+  const headH = 154;
+  const presRowsPerCol = Math.max(6, Math.ceil(confirmedAthletes.length / 3));
+  const sec1H = Math.max(210, 44 + presRowsPerCol * 26 + 14);
+  const extraHeight = (headH - 145) + (sec1H - 210);
+
+  // Dimensões A4 em alta definição proporcionais ao conteúdo
   const width = 1200;
-  const height = 1540;
+  const height = 1540 + extraHeight;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -123,8 +216,7 @@ export async function generateSumulaReceiptImage(
   roundRect(ctx, padX, padY, sheetW, sheetH, 16);
   ctx.stroke();
 
-  // 2. CABEÇALHO DA SÚMULA (Slate-900 com identidade oficial)
-  const headH = 145;
+  // 2. CABEÇALHO DA SÚMULA (Slate-900 com Brasão + Nome do Time + Logo FUTPLAY LITE)
   ctx.save();
   ctx.beginPath();
   roundRect(ctx, padX, padY, sheetW, headH, 16);
@@ -135,7 +227,7 @@ export async function generateSumulaReceiptImage(
 
   // Gradiente sutil no cabeçalho
   const headGrad = ctx.createLinearGradient(padX, padY, padX + sheetW, padY + headH);
-  headGrad.addColorStop(0, 'rgba(30, 58, 138, 0.35)');
+  headGrad.addColorStop(0, 'rgba(30, 58, 138, 0.42)');
   headGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
   ctx.fillStyle = headGrad;
   ctx.fillRect(padX, padY, sheetW, headH);
@@ -149,21 +241,79 @@ export async function generateSumulaReceiptImage(
   ctx.lineTo(padX + sheetW, padY + headH);
   ctx.stroke();
 
-  // Linha 1 do Cabeçalho: Título Oficial & Status
-  ctx.fillStyle = '#38bdf8';
-  ctx.font = 'bold 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('⚽ ROSÁLIA ESPORTES · SÚMULA OFICIAL DE TREINO / PELADA', padX + 24, padY + 38);
+  // Brasão do Time à esquerda no cabeçalho
+  const crestBoxX = padX + 24;
+  const crestBoxY = padY + 18;
+  const crestBoxSize = 64;
 
+  ctx.save();
+  roundRect(ctx, crestBoxX, crestBoxY, crestBoxSize, crestBoxSize, 14);
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  if (teamCrestImg) {
+    drawImageContain(
+      ctx,
+      teamCrestImg,
+      crestBoxX + 5,
+      crestBoxY + 5,
+      crestBoxSize - 10,
+      crestBoxSize - 10
+    );
+  } else {
+    const initials = (teamName || 'TM')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || '')
+      .join('') || 'TM';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '900 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(initials, crestBoxX + crestBoxSize / 2, crestBoxY + crestBoxSize / 2 + 1);
+  }
+  ctx.restore();
+
+  // Linha 1 do Cabeçalho: Logo FUTPLAY LITE + Título Oficial
+  const titleX = crestBoxX + crestBoxSize + 16;
+  const logoSize = 22;
+  const brandY = padY + 23;
+
+  if (futplayLogoImg) {
+    ctx.save();
+    roundRect(ctx, titleX, brandY, logoSize, logoSize, 6);
+    ctx.clip();
+    drawImageContain(ctx, futplayLogoImg, titleX, brandY, logoSize, logoSize);
+    ctx.restore();
+  }
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '900 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    'FUTPLAY LITE · SÚMULA OFICIAL DE TREINO / PELADA',
+    futplayLogoImg ? titleX + logoSize + 8 : titleX,
+    padY + 39
+  );
+
+  // Linha 2 do Cabeçalho: Nome do Time em destaque
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText(truncateCanvasText(ctx, teamName.toUpperCase(), sheetW - 300), padX + 24, padY + 70);
+  ctx.font = '900 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(
+    truncateCanvasText(ctx, teamName.toUpperCase(), sheetW - 380),
+    titleX,
+    padY + 73
+  );
 
   // Badge de Status à Direita
   const isFinalized = sumula.status === 'finalizada';
   const badgeW = isFinalized ? 240 : 180;
   const badgeX = padX + sheetW - badgeW - 24;
-  const badgeY = padY + 28;
+  const badgeY = padY + 30;
 
   ctx.fillStyle = isFinalized ? '#064e3b' : '#1e3a8a';
   roundRect(ctx, badgeX, badgeY, badgeW, 34, 17);
@@ -182,8 +332,8 @@ export async function generateSumulaReceiptImage(
     badgeY + 22
   );
 
-  // Linha 2 do Cabeçalho: Caixas de Data, Horário e Local
-  const boxY = padY + 90;
+  // Linha 3 do Cabeçalho: Caixas de Data, Horário e Local
+  const boxY = padY + 98;
   const boxH = 38;
   const box1W = 220;
   const box2W = 180;
@@ -235,7 +385,6 @@ export async function generateSumulaReceiptImage(
 
   // 3. SEÇÃO 1: LISTA DE PRESENÇA & GOLEIROS FIXOS
   let curY = padY + headH + 16;
-  const sec1H = 210;
 
   // Card Esquerdo: Lista de Presença
   const presW = 720;
@@ -257,9 +406,6 @@ export async function generateSumulaReceiptImage(
   ctx.lineTo(padX + 24 + presW, curY + 35);
   ctx.stroke();
 
-  const arrivals = sumula.arrivalList || [];
-  const confirmedCount = arrivals.filter((a) => a.confirmed).length;
-
   ctx.fillStyle = '#0f172a';
   ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'left';
@@ -268,29 +414,28 @@ export async function generateSumulaReceiptImage(
   ctx.fillStyle = '#0369a1';
   ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText(`${confirmedCount} de ${arrivals.length} Confirmados`, padX + presW + 10, curY + 23);
+  ctx.fillText(`${confirmedCount} de ${totalArrivalsCount} Confirmados`, padX + presW + 10, curY + 23);
 
-  // Grid de Atletas Confirmados (3 Colunas x até 6 linhas = até 18 atletas)
-  const confirmedAthletes = arrivals.filter((a) => a.confirmed).slice(0, 18);
+  // Grid de Atletas Confirmados (3 Colunas x linhas dinâmicas: inclui TODOS os presentes e convidados)
   const colW = (presW - 44) / 3;
   let pIdx = 0;
   for (let c = 0; c < 3; c++) {
-    for (let r = 0; r < 6; r++) {
+    for (let r = 0; r < presRowsPerCol; r++) {
       if (pIdx >= confirmedAthletes.length) break;
       const athlete = confirmedAthletes[pIdx];
       const aX = padX + 36 + c * colW;
       const aY = curY + 44 + r * 26;
 
-      ctx.fillStyle = '#059669';
+      ctx.fillStyle = athlete.isGuest ? '#d97706' : '#059669';
       ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('✓', aX, aY + 14);
 
-      const gkReserve = athlete.isGoalkeeper ? 50 : 12;
+      const badgeReserve = athlete.isGoalkeeper ? 50 : athlete.isGuest ? 52 : 12;
       ctx.fillStyle = '#1e293b';
       ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
       ctx.fillText(
-        truncateCanvasText(ctx, athlete.playerName, colW - 16 - gkReserve),
+        truncateCanvasText(ctx, athlete.playerName, colW - 16 - badgeReserve),
         aX + 14,
         aY + 14
       );
@@ -300,6 +445,11 @@ export async function generateSumulaReceiptImage(
         ctx.font = '900 9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.textAlign = 'right';
         ctx.fillText('🧤 GK', aX + colW - 10, aY + 14);
+      } else if (athlete.isGuest) {
+        ctx.fillStyle = '#b45309';
+        ctx.font = '900 8px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText('CONV.', aX + colW - 10, aY + 14);
       }
 
       pIdx++;
@@ -690,7 +840,7 @@ export async function generateSumulaReceiptImage(
   ctx.textAlign = 'right';
   ctx.fillStyle = '#0f172a';
   ctx.font = '900 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('ROSÁLIA ESPORTES · FUTPLAY LITE', padX + sheetW - 48, curY + 38);
+  ctx.fillText('FUTPLAY LITE', padX + sheetW - 48, curY + 38);
 
   ctx.fillStyle = '#64748b';
   ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';

@@ -666,7 +666,8 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
   const [newTeamPlayerName, setNewTeamPlayerName] = useState('');
   const [newTeamPlayerIsSub, setNewTeamPlayerIsSub] = useState(false);
 
-  // Lista rica de atletas disponíveis para os times (com posição, pé dominante e presença)
+  // Lista rica de atletas disponíveis para os times: SOMENTE jogadores confirmados na Lista de Presença
+  // (enriquecidos com avatar, posição e pé dominante do perfil cadastrado)
   const availableTeamPlayers = useMemo(() => {
     const sumulaTeam = (sumula.teamName || userTeam || '').trim().toLowerCase();
 
@@ -683,21 +684,18 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
       ambos: 'Ambidestro',
     };
 
-    const map = new Map<
+    // Mapa auxiliar de metadados dos perfis do time (apenas para enriquecer foto, posição e pé dominante)
+    const profileMetaByName = new Map<
       string,
       {
-        name: string;
         positionLabel: string;
         positionEmoji: string;
         footLabel: string;
         avatarUrl?: string;
-        isConfirmedArrival: boolean;
         isGoalkeeper: boolean;
-        assignedTeam?: string;
       }
     >();
 
-    // 1. Todos os atletas reais do time cadastrados no banco de dados (excluindo conta admin)
     profiles
       .filter((p) => {
         const isUserAdmin =
@@ -714,45 +712,48 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
         const pos = positionMap[posKey] || { label: 'Atleta', icon: '⚽' };
         const foot = footMap[footKey] || 'Não informado';
 
-        map.set(up, {
-          name: up,
+        profileMetaByName.set(up, {
           positionLabel: pos.label,
           positionEmoji: pos.icon,
           footLabel: foot,
           avatarUrl: p.avatarUrl,
-          isConfirmedArrival: false,
           isGoalkeeper: p.position === 'goleiro',
         });
       });
 
-    // 2. Presenças da súmula (arrivalList)
-    (sumula.arrivalList || []).forEach((a) => {
-      if (!a.playerName) return;
-      const up = a.playerName.trim().toUpperCase();
-      const existing = map.get(up);
-      const isGk = a.isGoalkeeper || existing?.isGoalkeeper || false;
-
-      if (existing) {
-        existing.isConfirmedArrival = Boolean(a.confirmed);
-        if (isGk && !existing.isGoalkeeper) {
-          existing.isGoalkeeper = true;
-          existing.positionLabel = 'Goleiro';
-          existing.positionEmoji = '🧤';
-        }
-      } else {
-        map.set(up, {
-          name: up,
-          positionLabel: isGk ? 'Goleiro' : (a.isGuest ? 'Convidado' : 'Atleta'),
-          positionEmoji: isGk ? '🧤' : (a.isGuest ? '👤' : '⚽'),
-          footLabel: 'Não informado',
-          avatarUrl: undefined,
-          isConfirmedArrival: Boolean(a.confirmed),
-          isGoalkeeper: isGk,
-        });
+    const map = new Map<
+      string,
+      {
+        name: string;
+        positionLabel: string;
+        positionEmoji: string;
+        footLabel: string;
+        avatarUrl?: string;
+        isConfirmedArrival: boolean;
+        isGoalkeeper: boolean;
+        assignedTeam?: string;
       }
+    >();
+
+    // Inclui EXCLUSIVAMENTE atletas marcados como presentes (confirmed === true) na Lista de Presença
+    (sumula.arrivalList || []).forEach((a) => {
+      if (!a.confirmed || !a.playerName) return;
+      const up = a.playerName.trim().toUpperCase();
+      const meta = profileMetaByName.get(up);
+      const isGk = Boolean(a.isGoalkeeper || meta?.isGoalkeeper);
+
+      map.set(up, {
+        name: up,
+        positionLabel: isGk ? 'Goleiro' : (meta?.positionLabel || (a.isGuest ? 'Convidado' : 'Atleta')),
+        positionEmoji: isGk ? '🧤' : (meta?.positionEmoji || (a.isGuest ? '👤' : '⚽')),
+        footLabel: meta?.footLabel || 'Não informado',
+        avatarUrl: meta?.avatarUrl,
+        isConfirmedArrival: true,
+        isGoalkeeper: isGk,
+      });
     });
 
-    // 3. Identificar se o atleta já está em algum time na súmula atual
+    // Identificar se o atleta já está em algum time na súmula atual
     const result = Array.from(map.values()).map((player) => {
       let assignedTeam: string | undefined = undefined;
       for (const [teamKey, lineup] of Object.entries(sumula.teamLineups || {})) {
@@ -764,12 +765,10 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
       return { ...player, assignedTeam };
     });
 
-    // Ordenação inteligente: primeiro confirmados sem time, depois cadastrados sem time, depois os já escalados
+    // Ordenação: primeiro presentes ainda sem time, depois presentes já escalados (ordem alfabética)
     return result.sort((a, b) => {
       if (!a.assignedTeam && b.assignedTeam) return -1;
       if (a.assignedTeam && !b.assignedTeam) return 1;
-      if (a.isConfirmedArrival && !b.isConfirmedArrival) return -1;
-      if (!a.isConfirmedArrival && b.isConfirmedArrival) return 1;
       return a.name.localeCompare(b.name);
     });
   }, [sumula.arrivalList, sumula.teamName, sumula.teamLineups, userTeam, profiles]);
@@ -1091,8 +1090,38 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
         },
       ];
 
+      // Garante que qualquer convidado ou atleta adicionado direto ao time também conste como confirmado na Lista de Presença
+      const existingArrivalIdx = (prev.arrivalList || []).findIndex(
+        (a) => (a.playerName || '').trim().toUpperCase() === name
+      );
+      let updatedArrivalList = prev.arrivalList || [];
+      if (existingArrivalIdx >= 0) {
+        if (!updatedArrivalList[existingArrivalIdx].confirmed) {
+          updatedArrivalList = updatedArrivalList.map((a, idx) =>
+            idx === existingArrivalIdx ? { ...a, confirmed: true } : a
+          );
+        }
+      } else {
+        const matchedProfile = profiles.find(
+          (p) => p.displayName.trim().toUpperCase() === name
+        );
+        const isGk = matchedProfile?.position === 'goleiro' || isGoalkeeperPlayer(name);
+        updatedArrivalList = [
+          ...updatedArrivalList,
+          {
+            order: updatedArrivalList.length + 1,
+            playerName: name,
+            confirmed: true,
+            isGuest: !matchedProfile,
+            isGoalkeeper: isGk,
+            note: isGk ? 'Goleiro' : !matchedProfile ? 'Convidado' : undefined,
+          },
+        ];
+      }
+
       return {
         ...prev,
+        arrivalList: updatedArrivalList,
         teamLineups: {
           ...prev.teamLineups,
           [teamKey]: updatedTeam,
@@ -1184,14 +1213,41 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
     }
   };
 
-  const receiptPayload = useMemo(
-    () => ({
+  const receiptPayload = useMemo(() => {
+    const resolvedTeamName = sumula.teamName || userTeam || 'Meu Time';
+    const teamNorm = resolvedTeamName.trim().toLowerCase();
+    let resolvedCrest =
+      currentUser?.teamCrestUrl ||
+      currentPlayerProfile?.teamCrestUrl ||
+      profiles.find(
+        (p) => (p.teamName || '').trim().toLowerCase() === teamNorm && p.teamCrestUrl
+      )?.teamCrestUrl;
+
+    if (!resolvedCrest && teamNorm) {
+      try {
+        const rawCrests = localStorage.getItem('futplay_team_crests_v1');
+        if (rawCrests) {
+          const parsed = JSON.parse(rawCrests);
+          if (parsed && typeof parsed[teamNorm] === 'string' && parsed[teamNorm]) {
+            resolvedCrest = parsed[teamNorm];
+          }
+        }
+      } catch {}
+    }
+
+    return {
       sumula,
-      teamName: sumula.teamName || userTeam || 'Meu Time',
+      teamName: resolvedTeamName,
+      teamCrestUrl: resolvedCrest,
       venueName: 'Arena Planalto Society',
-    }),
-    [sumula, userTeam]
-  );
+    };
+  }, [
+    sumula,
+    userTeam,
+    currentUser?.teamCrestUrl,
+    currentPlayerProfile?.teamCrestUrl,
+    profiles,
+  ]);
 
   const closeReceiptModal = () => {
     setShowReceiptModal(false);
@@ -1804,7 +1860,9 @@ export const SumulaPeladaView: React.FC<SumulaPeladaViewProps> = ({
                                 <>
                                   {filtered.length === 0 ? (
                                     <div className="p-2 text-center text-[9px] text-slate-400 italic">
-                                      Nenhum atleta cadastrado encontrado
+                                      {query
+                                        ? 'Nenhum atleta presente encontrado com esse nome'
+                                        : 'Nenhum atleta confirmado na Lista de Presença'}
                                     </div>
                                   ) : (
                                     filtered.map((player) => {

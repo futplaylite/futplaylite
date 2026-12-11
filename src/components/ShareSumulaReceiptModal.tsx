@@ -39,13 +39,14 @@ export const ShareSumulaReceiptModal: React.FC<ShareSumulaReceiptModalProps> = (
   // Assinatura estável apenas dos campos exibidos no comprovante (ignora ticks de cronômetro / auto-save)
   const receiptSignature = useMemo(() => {
     if (!isOpen) return '';
-    const { sumula, teamName, venueName } = data;
+    const { sumula, teamName, teamCrestUrl, venueName } = data;
     return JSON.stringify({
       id: sumula.id,
       status: sumula.status,
       matchDate: sumula.matchDate,
       startTime: sumula.startTime,
       teamName: teamName || sumula.teamName,
+      teamCrestUrl: teamCrestUrl ? `${teamCrestUrl.slice(0, 48)}_${teamCrestUrl.length}` : '',
       venueName,
       arrivalList: sumula.arrivalList,
       goalkeepers: sumula.goalkeepers,
